@@ -4,14 +4,17 @@ Read and follow [`AGENTS.md`](AGENTS.md) as the single source of truth for this 
 
 ## Critical Reminders for Claude Code
 
-1. **No Docker**: AutoDL containers have no Docker daemon; never run `docker build` / `docker run` / `docker compose`.
-2. **Three-Disk Rule**:
-   - `/` (30 GB): keep `< 80%`, no models/venvs/caches.
-   - `/root/autodl-fs` (600 GB AutoFS): models, repos, scripts only; **no venvs**.
-   - `/root/autodl-tmp` (50 GB SSD): venvs, caches, compiled `.so`, logs; clean pip/uv cache to keep `>= 10 GB` free.
-3. **Model Download**: Do NOT use `hf_xet` (triggers `401 Unauthorized` without `HF_TOKEN` over `network_turbo`) or public-WAN direct mirrors (capped at 11 MiB/s on AutoDL CPU nodes). Always use [`autodl-scripts/00_download_model.sh`](autodl-scripts/00_download_model.sh) (`HF LFS + network_turbo + aria2c -j 1 -x 8 -s 8`).
-4. **Stage 2 SM120 & 440 GB RAM**:
-   - Target: 4 × RTX PRO 6000 Blackwell (`sm_120`, PCIe Gen 5), 440 GB RAM.
-   - Force host-RAM Engram offload (`--engram-config '{"placement": "cpu"}'` / `SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1`), with `ulimit -l` / `mlock` soft fallback and `NCCL_P2P_DISABLE=1` auto-retry.
-   - Never enable B200 (`sm_100`)-only flags such as `--enable-nvidia-megakernel`.
-5. **Troubleshooting Ledger**: Always check [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) first when diagnosing AutoDL network, storage, SGLang, or SM120 issues, and record any new findings there.
+1. **No Docker & 100% Standalone**: AutoDL containers have no Docker daemon; never run `docker build` / `docker run` / `docker compose`. All scripts (`autodl-scripts/`) and SM120/Engram patches (`patches/`) live directly in this repo—do not depend on the upstream submodule at runtime.
+2. **Three-Disk Rule (AutoDL Custom Image Ready)**:
+   - `/` (30 GB, persisted in AutoDL "保存镜像"): ONLY static `/opt/dsv41-venv` (~11 GiB), `/opt/dsv41-adapter`, and `/etc/profile.d/dsv41.sh`; keep `< 80%` (~35% after baking). No models, caches, or logs.
+   - `/root/autodl-fs` (600 GB AutoFS): models, repos, scripts/patches only; **no venvs**.
+   - `/root/autodl-tmp` (50 GB NVMe): volatile JIT/HF/pip/uv caches, `state/api-key` (`chmod 600`), and logs; keep `>= 10 GB` free.
+3. **Model Download (Stage 1)**: Do NOT use `hf_xet` (`401 Unauthorized` over `network_turbo`) or public-WAN direct mirrors (capped at 11 MiB/s on CPU nodes). Use [`autodl-scripts/00_download_model.sh`](autodl-scripts/00_download_model.sh) (`HF LFS + network_turbo + aria2c -j 1 -x 8 -s 8`).
+4. **Stage 2 SM120, CUDA 13.5, Conda `memfd_create` & AutoFS Cold-Load Traps**:
+   - **Never overwrite `flash_mla_sm120.py`** with the old upstream copy on `sglang 0.5.23+`; always use [`patches/patch_flash_mla_sm120.py`](patches/patch_flash_mla_sm120.py).
+   - **Always set `CUDA_HOME=/opt/dsv41-venv/lib/python3.12/site-packages/nvidia/cu13`** (`nvcc 13.5`) because `deep_gemm` rejects AutoDL's host CUDA 12.8.
+   - **Always keep [`patches/adapter/sitecustomize.py`](patches/adapter/sitecustomize.py)** on `PYTHONPATH`: AutoDL Conda Python 3.12 lacks `os.memfd_create` (polyfilled via `syscall(319)`), and `DSV41_SM120_PATCH=1` patches `PagedIndexerMetadata`.
+   - **Host-RAM Engram & Dual-NUMA PCIe**: Use `SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1`, `NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 --disable-custom-all-reduce`, and never enable B200/`sm_100`-only flags (`--enable-nvidia-megakernel`).
+   - **Cold AutoFS 189 GiB Engram Load**: Never kill SGLang if `/proc/<pid>/io` `rchar` or `majflt` is advancing; pre-warm `model-00047/00048` into Linux page cache via multi-stream 16 MiB sequential `os.pread()` (~92 MB/s) instead of letting 4 ranks thrash 4 KB `mmap` faults.
+   - **3-Protocol API on Port `6008`**: Serve `/v1/chat/completions`, `/v1/responses` (`--enable-response-store`), and `/v1/messages` with `--api-key` for AutoDL Custom Service (`:8443` → `127.0.0.1:6008`). Never commit API keys or private AutoDL URLs to Git.
+5. **Troubleshooting Ledger**: Always check [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) (`INC-01`–`INC-12`) first when diagnosing issues, and record every new finding there.

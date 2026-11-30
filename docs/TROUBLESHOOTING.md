@@ -1,6 +1,6 @@
 # Troubleshooting & Empirical Benchmark Ledger
 
-This document records verified issues, empirical throughput measurements, and root-cause fixes encountered when deploying `deepseek-ai/DeepSeek-V4.1-Flash-1017` (`rev 1bae0e1088993b9b82de08f59de5be5a34e42170`) on AutoDL.
+This document records verified issues, empirical throughput measurements, and root-cause fixes encountered when deploying `deepseek-ai/DeepSeek-V4.1-Flash-1017` (`rev 1bae0e1088993b9b82de08f59de5be5a34e42170`) on AutoDL across Stage 1 (CPU download) and Stage 2 (4 × RTX PRO 6000 Blackwell `sm_120`).
 
 ---
 
@@ -15,27 +15,27 @@ Measured on the same AutoDL CPU instance writing to `/root/autodl-fs` (`AutoFS`,
 | `huggingface_hub 2.5.0` + `hf_xet` (`--max-workers 4`, `HF_XET_HIGH_PERFORMANCE=1`) | `network_turbo` | `~24 MB/s` avg (burst `69 MB/s`) | Frequent `Connection reset by peer` & `CAS Client Error` | Unstable |
 | `huggingface_hub 2.5.0` + `hf_xet` (`--max-workers 2`, default perf) | `network_turbo` | `0 B / 8 min` | Repeated `401 Unauthorized` from `cas-server.xethub.hf.co` | Broken without `HF_TOKEN` |
 | `ModelScope` + `aria2c` (`-j 4 -x 16 -s 16`, 64 conn) | Unset (direct) | Hard-capped at `11 MiB/s` | Hits AutoDL CPU 100 Mbps public-WAN cap; random writes on `AutoFS`; ETA ~11–12h | Slow fallback only |
-| **HF LFS `resolve/<rev>` + `aria2c` (`-j 1 -x 8 -s 8`, `--file-allocation=none`)** | **`network_turbo` (`--all-proxy`)** | **`48–54 MiB/s` sustained (peaks `83 MiB/s`)** | **Zero 401s, zero disconnects, sequential single-file write on `AutoFS`, ETA ~2–2.5h** | **Selected Default** |
+| **HF LFS `resolve/<rev>` + `aria2c` (`-j 1 -x 8 -s 8`, `--file-allocation=none`)** | **`network_turbo` (`--all-proxy`)** | **`48–54 MiB/s` sustained (peaks `94 MiB/s`)** | **Zero 401s, zero disconnects, sequential single-file write on `AutoFS`, 475.26 GiB completed in ~3h** | **Selected Default** |
 
 ---
 
-## 2. Incident Records
+## 2. Stage 1 Incident Records
 
 ### INC-01: `python3: command not found` over Non-Login SSH
 - **Symptom**: Running remote one-liners via `ssh autodl-cpu "python3 ..."` fails with `python3: command not found`.
 - **Root Cause**: AutoDL installs Python 3.12 via Miniconda at `/root/miniconda3/bin`, which is only added to `PATH` inside interactive `/root/.bashrc`.
-- **Resolution**: Prepend `/root/miniconda3/bin:/opt/conda/bin` to `PATH` at the top of every script and persist `/root/autodl-tmp/env_cache.sh`.
+- **Resolution**: Prepend `/root/miniconda3/bin:/opt/conda/bin` to `PATH` at the top of every script and persist `/root/autodl-tmp/env_cache.sh` (Stage 1) / `/etc/profile.d/dsv41.sh` (Stage 2).
 - **Verification**: `ssh autodl-cpu 'source /root/autodl-tmp/env_cache.sh && python3 --version'` returns `Python 3.12.3`.
 
 ---
 
 ### INC-02: `huggingface_hub 2.5.0` Removed `huggingface-cli` and `hf-transfer` Extra
-- **Symptom**: `pip install "huggingface_hub[hf_transfer]"` prints `WARNING: huggingface-hub 2.5.0 does not provide the extra 'hf-transfer'`, and `/root/autodl-tmp/dl-venv/bin/huggingface-cli` does not exist (replaced by `hf`).
-- **Root Cause**: `huggingface_hub >= 1.0/2.x` migrated fast transfers from `hf_transfer` to `hf_xet`, and consolidated CLI subcommands under `hf`.
+- **Symptom**: `pip install "huggingface_hub[hf_transfer]"` prints `WARNING: huggingface-hub 2.5.0 does not provide the extra 'hf-transfer'`, and `huggingface-cli` does not exist (replaced by `hf`).
+- **Root Cause**: `huggingface_hub >= 1.0/2.x` migrated fast transfers from `hf_transfer` to `hf_xet` and consolidated CLI subcommands under `hf`.
 - **Secondary Risk**: `hf_xet` defaults to a 10 GiB chunk cache under `$HF_HOME/xet`. If `$HF_HOME` is not redirected to `/root/autodl-tmp`, it can quickly fill AutoDL's 30 GB `/` disk.
 - **Resolution**:
   - Export `HF_HOME=/root/autodl-tmp/hf_home`, `HF_XET_CACHE=/root/autodl-tmp/hf_home/xet`, and `HF_HUB_DISABLE_XET=1`.
-  - Use `HfApi().list_repo_tree(repo, revision=rev, recursive=True)` to obtain exact file sizes and LFS SHA256s (note: `model_info().siblings` in `huggingface_hub 2.5.0` may leave `size=None` unless `list_repo_tree` is used).
+  - Use `HfApi().list_repo_tree(repo, revision=rev, recursive=True)` to obtain exact file sizes and LFS SHA256s (`model_info().siblings` in `huggingface_hub 2.5.0` may leave `size=None`).
 
 ---
 
@@ -45,9 +45,9 @@ Measured on the same AutoDL CPU instance writing to `/root/autodl-fs` (`AutoFS`,
   RuntimeError: Task error: File reconstruction error: CAS Client Error: Request error:
   HTTP status client error (401 Unauthorized), domain: https://cas-server.xethub.hf.co/v2/reconstructions/...
   ```
-- **Root Cause**: Unauthenticated Xet read tokens issued by `huggingface.co` are tightly bound to client IP / short session lifetimes and fail validation behind AutoDL's shared/load-balanced `network_turbo` proxy (`172.20.0.113:12798`).
+- **Root Cause**: Unauthenticated Xet read tokens issued by `huggingface.co` are bound to client IP / short session lifetimes and fail validation behind AutoDL's shared/load-balanced `network_turbo` proxy (`172.20.0.113:12798`).
 - **Resolution**: Bypass `xethub.hf.co` entirely (`HF_HUB_DISABLE_XET=1`) and download standard LFS URLs `https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/1bae0e1088993b9b82de08f59de5be5a34e42170/<file>` through `aria2c --all-proxy=$https_proxy`. These redirect cleanly to 1-hour AWS CloudFront signed URLs (`us.aws.cdn.hf.co/xet-bridge-us/...`).
-- **Handling Signed URL Expiry**: If a large Engram shard (~95 GiB) ever exceeds the 1-hour redirect TTL, `00_download_model.sh`'s outer retry loop re-invokes `aria2c --continue=true`, fetching a fresh signed URL and resuming from the exact byte offset.
+- **Verification**: Full 83-file / 475.26 GiB download completed with zero errors and passed `00_verify_model.sh`.
 
 ---
 
@@ -58,14 +58,80 @@ Measured on the same AutoDL CPU instance writing to `/root/autodl-fs` (`AutoFS`,
 
 ---
 
-### INC-05: `sybil-ds41` Docker-Only & 128 GB Host Assumptions (Stage 2 Pre-Mitigated)
-Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](../deepseek-v4.1-flash-4x-rtx-pro-6000/) and AutoDL's no-Docker 440 GB RAM container were identified during code review and fixed in [`01_setup_venv.sh`](../autodl-scripts/01_setup_venv.sh) and [`02_start_server.sh`](../autodl-scripts/02_start_server.sh):
+### INC-05: Upstream `sybil-ds41` Docker-Only & 128 GB Host Assumptions
+Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](../deepseek-v4.1-flash-4x-rtx-pro-6000/) and AutoDL's no-Docker high-RAM container were resolved in our standalone [`patches/`](../patches/) directory:
+1. **Coupled `sitecustomize.py` Guard**: Upstream only activates when `DSV41_SOURCE` is set. Our [`patches/adapter/sitecustomize.py`](../patches/adapter/sitecustomize.py) decouples `DSV41_SM120_PATCH=1` (always on) from `DSV41_USE_SYBIL_ENGRAM=1` (optional fallback).
+2. **Hard `mlock` Abort in `row_store.cpp`**: Our [`patches/adapter/row_store.cpp`](../patches/adapter/row_store.cpp) degrades `mlock` failure to a warning when `DSV41_ALLOW_UNLOCKED_RAM=1`.
+3. **Hardcoded `libcudart.so` Paths**: Our [`patches/adapter/engram_backend.py`](../patches/adapter/engram_backend.py) searches `CUDA_HOME`, `VIRTUAL_ENV`, `/opt/dsv41-venv`, `/root/miniconda3`, and `/usr/local/cuda*/lib64`.
+4. **SM120 Sparse Prefill Buffer Overwrite**: See `INC-07`.
 
-1. **Coupled `sitecustomize.py` Guard**: Upstream `adapter/sitecustomize.py` only registers its `MetaPathFinder` when `DSV41_SOURCE` is set. Using native SGLang CPU Engram without `DSV41_SOURCE` would silently disable the `sm_120` `PagedIndexerMetadata` patch (`force_deep_gemm_metadata = True` for `compress_ratio in (1, 2)`).
-   - *Fix*: Decoupled into `DSV41_SM120_PATCH=1` (always on) vs `DSV41_USE_SYBIL_ENGRAM=1` (optional fallback).
-2. **Hard `mlock` Abort in `row_store.cpp`**: Upstream `row_store.cpp` calls `std::abort()` when `mlock()` fails in `OFFLOAD_MODE=ram`. AutoDL containers often cap `ulimit -l` below 189 GiB.
-   - *Fix*: Patched copy in `/root/autodl-tmp/dsv41-adapter/row_store.cpp` degrades `mlock` failure to a stderr warning when `DSV41_ALLOW_UNLOCKED_RAM=1`.
-3. **Hardcoded `libcudart.so` Paths in `engram_backend.py`**: Upstream only globs `/usr/local/cuda*/targets/...` and `/usr/local/lib/python*`, missing virtual environments at `/root/autodl-tmp/venv`.
-   - *Fix*: Added `$VIRTUAL_ENV/lib/python*/site-packages/nvidia/cuda_runtime/lib/libcudart.so*`, `/root/miniconda3/...`, and `/usr/local/cuda*/lib64/libcudart.so*`.
-4. **SM120 Sparse Prefill Buffer Overwrite**: Upstream SGLang `flash_mla_sm120.py` can overwrite SWA scratch buffers when splitting V4.1 ratio-1/2 extra sources into 64-token pages.
-   - *Fix*: `01_setup_venv.sh` backs up the installed `flash_mla_sm120.py` to `.orig` and applies `sybil-ds41/runtime/flash_mla_sm120.py` if `buffer_tag="extra"` is absent.
+---
+
+## 3. Stage 2 Incident Records (4 × RTX PRO 6000 Blackwell / `sm_120`)
+
+### INC-06: `uv pip install` Ignores `/etc/pip.conf` and Hangs on AutoDL
+- **Symptom**: After `unset http_proxy https_proxy ...`, `uv pip install sglang[all]` hangs for 10+ minutes with almost zero bytes downloaded to `uv_cache`.
+- **Root Cause**: AutoDL configures `http://mirrors.aliyun.com/pypi/simple` in `/etc/pip.conf`, which `pip` reads, but **`uv` ignores `/etc/pip.conf`** and attempts direct unproxied connections to `https://pypi.org/simple`.
+- **Resolution**: Always pass `--index-url https://mirrors.aliyun.com/pypi/simple` explicitly to `uv pip install` (with fallback to `source /etc/network_turbo` + `--index-url https://pypi.org/simple`).
+- **Verification**: Resolved 248 packages in 22.5s and installed `sglang 0.5.23`, `torch 2.14.1+cu130`, `sglang-kernel 0.4.10`, `sgl-deep-gemm 0.2.3.post2`, `flashinfer 0.7.2` cleanly. Total venv size after cleaning `uv_cache`: **11 GiB** (fits cleanly at `/opt/dsv41-venv` on AutoDL's 30 GB `/` disk for saving custom images).
+
+---
+
+### INC-07: Blindly Overwriting `flash_mla_sm120.py` Breaks `sglang 0.5.23`
+- **Symptom**: `sglang 0.5.23` ships a newer `flash_mla_sm120.py` (753 lines) containing two new symbols (`_flashinfer_dsv4_decode_capabilities`, `flashinfer_dsv4_decode_supports_num_heads`) that do NOT exist in `sybil-ds41/runtime/flash_mla_sm120.py` (730 lines), while still missing the `buffer_tag="extra"` prefill fix.
+- **Root Cause**: Upstream `sybil-ds41` targeted an earlier SGLang snapshot.
+- **Resolution**: Never copy `sybil-ds41/runtime/flash_mla_sm120.py` verbatim. Always apply our surgical, idempotent 3-hunk patcher [`patches/patch_flash_mla_sm120.py`](../patches/patch_flash_mla_sm120.py) on top of SGLang's original file.
+- **Verification**: `flashinfer_dsv4_decode_supports_num_heads` preserved AND `buffer_tag="extra"` active.
+
+---
+
+### INC-08: `deep_gemm` Fails with `NVCC version must be at least 12.9` on AutoDL CUDA 12.8 Image
+- **Symptom**:
+  ```text
+  RuntimeError: Assertion error (/deepgemm/third-party/deep_jit/include/deep_jit/backend/cuda/backend.hpp:72):
+  major > 12 or (major == 12 and minor >= 9): NVCC version must be at least 12.9
+  ```
+- **Root Cause**: AutoDL's `PyTorch 2.8.0 / CUDA 12.8` base image ships `/usr/local/cuda/bin/nvcc` (`12.8.93`), while `sgl-deep-gemm` requires `nvcc >= 12.9` for Blackwell `sm_120`. However, `sglang 0.5.23` already installs `nvidia-cuda-nvcc==13.5.37` and `cuda-toolkit==13.0.3.0` inside `$VENV_DIR/lib/python3.12/site-packages/nvidia/cu13`.
+- **Resolution**: Export `CUDA_HOME`, `CUDA_PATH`, `PATH`, and `LD_LIBRARY_PATH` pointing to `$VENV_DIR/lib/python3.12/site-packages/nvidia/cu13` BEFORE `/usr/local/cuda` (automated in `/etc/profile.d/dsv41.sh` and `02_start_server.sh`).
+- **Verification**: `nvcc --version` reports `13.5.37` and `python -c "import deep_gemm; deep_gemm.set_pdl(True)"` passes cleanly.
+
+---
+
+### INC-09: AutoDL Conda Python 3.12 Missing `os.memfd_create` Breaks Native Shared Engram Host Table
+- **Symptom**:
+  ```text
+  File ".../sglang/srt/layers/engram.py", line 737, in _open_shared_fd
+    fd = os.memfd_create(name, 0)
+  AttributeError: module 'os' has no attribute 'memfd_create'
+  ```
+- **Root Cause**: AutoDL's Miniconda Python 3.12 binary was built against an older glibc sysroot that omitted `os.memfd_create`, even though the host kernel (`Linux 5.15+`) natively supports `SYS_memfd_create` (syscall `319` on `x86_64`, `279` on `aarch64`).
+- **Resolution**: Polyfill `os.memfd_create` via `ctypes.CDLL("libc.so.6", use_errno=True).syscall(319, ...)` inside [`patches/adapter/sitecustomize.py`](../patches/adapter/sitecustomize.py).
+- **Verification**: `os.memfd_create("dsv41_smoke", 0)` returns a valid fd; SGLang allocates and pins the 194 GiB shared host-RAM Engram table (`cudaHostRegister`) across all 4 TP ranks cleanly.
+
+---
+
+### INC-10: Bash `set -o pipefail` + `echo "$HELP_TEXT" | grep -q` Drops CLI Flags via `SIGPIPE`
+- **Symptom**: Under `set -euo pipefail`, `echo "${HELP_TEXT}" | grep -q -- "--tool-call-parser"` returns exit code `141` (`SIGPIPE`) when `grep -q` exits early on SGLang's large `--help` output, causing `02_start_server.sh` to silently omit `--tool-call-parser deepseekv41`, `--reasoning-parser deepseek-v41`, `--enable-response-store`, `--cuda-graph-max-bs-decode`, and `--disable-custom-all-reduce`.
+- **Resolution**: Replace `echo "${HELP_TEXT}" | grep -q` with here-string `grep -q -- "$1" <<< "${HELP_TEXT}"` in `02_start_server.sh`.
+- **Verification**: Launch command includes all optional flags cleanly.
+
+---
+
+### INC-11: Apparent "Hang" After `48/48` Shards Is Async 189 GiB Engram Copy over `AutoFS`
+- **Symptom**: SGLang prints `Multi-thread loading shards: 100% Completed | 48/48` and `Finished streaming dequant fp8 wo_a`, then prints **nothing** for 15–35 minutes while all 4 GPUs sit at `75,731 MiB` and `0%` GPU util.
+- **Root Cause**:
+  1. `deepseek_v4.py` submits async `ThreadPoolExecutor` futures to copy the two 94 GiB Engram shards (`model-00047` + `model-00048` = 189 GiB) into the pinned shared `memfd` (`param.data[rows].copy_(loaded_weight[rows])`), then awaits `concurrent.futures.as_completed(futures)`.
+  2. `safetensors` uses 4 KB `mmap` page faults over `AutoFS`. Four TP ranks concurrently page-faulting 4 separate regions of 94 GiB files over network storage thrashes `AutoFS` down to ~1–3 MB/s per rank (`majflt` in `/proc/<pid>/stat` climbs slowly, `wchan` shows `wait_on_page_bit_common`).
+  3. By contrast, an 8-stream sequential 16 MiB `os.pread()` page-cache pre-warmer saturates `AutoFS` at **~92 MB/s** (and reads already-cached pages at **8.8 GB/s**), accelerating all 4 SGLang ranks simultaneously through the unified Linux page cache.
+- **Resolution & Operational Rules**:
+  - **NEVER kill SGLang** solely because logs pause after `Finished streaming dequant fp8 wo_a`! First check `majflt` growth in `/proc/<tp_pid>/stat` (if `majflt` is increasing, it is actively copying Engram weights).
+  - Keep `STARTUP_TIMEOUT_SEC >= 5400` (90 min) for cold `AutoFS` starts, and ensure the NCCL hang watchdog regex matches `Load weight begin|Multi-thread loading shards`.
+  - When cold-booting on a fresh host with `>= 440 GB` RAM, run a parallel sequential `pread` pre-warmer on `model-00047` & `model-00048` (can run concurrently with SGLang startup) to saturate `AutoFS` bandwidth (~92 MB/s -> ~30 min cold; subsequent restarts on the same machine load from RAM page cache in ~2–3 min!).
+  - On 4-GPU cross-NUMA PCIe nodes (`nvidia-smi topo -m` showing `SYS` between GPU0-1 and GPU2-3), launch with `NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 --disable-custom-all-reduce` to avoid cross-NUMA P2P hangs.
+
+---
+
+### INC-12: `pkill -f` Self-Termination over SSH
+- **Symptom**: `ssh autodl-gpu "pkill -f 'sglang.launch_server'"` exits with code `255` immediately without running subsequent commands.
+- **Root Cause**: `pkill -f` matches its own `bash -c` command line!
+- **Resolution**: Always bracket the first character, e.g. `pkill -f '[s]glang\.launch_server'`.

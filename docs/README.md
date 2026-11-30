@@ -8,10 +8,10 @@
 
 | 文档 | 职责 | 适用读者 |
 |---|---|---|
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | 目标硬件规格、三盘隔离红线、440 GB RAM Engram 策略与 `sm_120` 无 Docker 补丁设计 | 运维 / 开发者 / AI Agent |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | 目标硬件规格、三盘隔离与系统盘镜像布局、Host-RAM Engram 策略与 `sm_120` 无 Docker 补丁设计 | 运维 / 开发者 / AI Agent |
 | [`STAGE1-DOWNLOAD.md`](STAGE1-DOWNLOAD.md) | 阶段一标准操作手册：CPU 无卡机体检、缓存隔离、断点续传下载、实时监控与验收门禁 | 阶段一执行人 / AI Agent |
-| [`STAGE2-DEPLOY.md`](STAGE2-DEPLOY.md) | 阶段二标准操作手册：4×RTX PRO 6000 还原 venv、SGLang 起服、容错机制与 API/视觉/测速验收 | 阶段二执行人 / AI Agent |
-| [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) | AutoDL 实测下载对比基准与标准化故障台账（`INC-01` ~ `INC-05`：现象/根因/解法/验证） | 排障 / 复现 / AI Agent |
+| [`STAGE2-DEPLOY.md`](STAGE2-DEPLOY.md) | 阶段二标准操作手册：4×RTX PRO 6000 `/opt/dsv41-venv` 构建、AutoDL 保存镜像、SGLang 6008 起服与三协议/视觉/测速验收 | 阶段二执行人 / AI Agent |
+| [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) | AutoDL 实测下载对比基准与标准化故障台账（`INC-01` ~ `INC-12`：现象/根因/解法/验证） | 排障 / 复现 / AI Agent |
 
 ## 推荐阅读顺序
 
