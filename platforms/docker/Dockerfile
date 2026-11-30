@@ -31,12 +31,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1 \
     HF_XET_HIGH_PERFORMANCE=1
 
-# 1. Add lightweight downloader/ops utilities + hf-xet (high-speed HF transfers)
+# 1. Add lightweight downloader/ops utilities (base image already ships hf-xet & huggingface_hub)
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends aria2 tmux && \
     apt-get clean && \
-    rm -rf /var/lib/apt/lists/* && \
-    pip install --no-cache-dir -U "huggingface_hub[cli]" hf-xet
+    rm -rf /var/lib/apt/lists/*
 
 # 2. Copy standalone SM120 patches, shared verification scripts, and Docker entrypoint
 WORKDIR /opt/dsv41
@@ -74,12 +73,12 @@ mla_src = (sgl_root / "kernels/ops/attention/flash_mla_sm120.py").read_text(enco
 assert "flashinfer_dsv4_decode_supports_num_heads" in mla_src, "INC-07 regression!"
 assert 'buffer_tag="extra"' in mla_src, "SM120 flash_mla_sm120 patch missing!"
 
-for dist_name in ("sglang", "torch", "flashinfer-python", "hf-xet"):
+for dist_name in ("sglang", "torch", "flashinfer-python", "huggingface-hub", "hf-xet"):
     try:
         print(f"  {dist_name} == {importlib.metadata.version(dist_name)}")
     except importlib.metadata.PackageNotFoundError:
         print(f"  {dist_name} (editable/bundled)")
-print(f"[BUILD VERIFY PASS] hf_xet={hf_xet.__version__} sglang_root={sgl_root}")
+print(f"[BUILD VERIFY PASS] hf_xet={importlib.metadata.version('hf-xet')} sglang_root={sgl_root}")
 PYEOF
 
 WORKDIR /workspace
