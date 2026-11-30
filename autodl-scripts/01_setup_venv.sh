@@ -34,6 +34,28 @@ if [ "${GPU_COUNT}" -lt 4 ]; then
 fi
 
 free -h
+# INC-14: 容器环境下 free -h / /proc/meminfo 显示的是宿主机总内存，必须同时校验 cgroup v2/v1 真实内存配额
+HOST_MEM_GIB=$(awk '/MemTotal:/ {printf "%.1f", $2/1024/1024}' /proc/meminfo)
+CGROUP_LIMIT_BYTES=""
+CGROUP_CURR_BYTES=""
+if [ -r /sys/fs/cgroup/memory.max ]; then
+  CGROUP_LIMIT_BYTES=$(cat /sys/fs/cgroup/memory.max)
+  CGROUP_CURR_BYTES=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo "")
+elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+  CGROUP_LIMIT_BYTES=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes)
+  CGROUP_CURR_BYTES=$(cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || echo "")
+fi
+if [ -n "${CGROUP_LIMIT_BYTES}" ] && [ "${CGROUP_LIMIT_BYTES}" != "max" ] && [ "${CGROUP_LIMIT_BYTES}" -lt 9000000000000000 ] 2>/dev/null; then
+  CGROUP_LIMIT_GIB=$(awk "BEGIN {printf \"%.1f\", ${CGROUP_LIMIT_BYTES}/1073741824}")
+  CGROUP_CURR_GIB=$(awk "BEGIN {printf \"%.1f\", ${CGROUP_CURR_BYTES:-0}/1073741824}")
+  echo "真实可用内存体检: 宿主机 MemTotal=${HOST_MEM_GIB} GiB | 容器 cgroup 限额=${CGROUP_LIMIT_GIB} GiB (当前已用 ${CGROUP_CURR_GIB} GiB)"
+  if awk "BEGIN {exit !(${CGROUP_LIMIT_GIB} < 250)}"; then
+    echo "[ERROR] 容器真实 cgroup 内存限额仅 ${CGROUP_LIMIT_GIB} GiB (< 250 GiB)，不足以承载 194 GiB 共享 Engram 主机内存！" >&2
+    exit 1
+  fi
+else
+  echo "真实可用内存体检: 宿主机 MemTotal=${HOST_MEM_GIB} GiB | 容器 cgroup 限额=无限制 (unlimited)"
+fi
 df -h / /root/autodl-tmp /root/autodl-fs /dev/shm
 
 SHM_KB=$(df -k /dev/shm | awk 'NR==2 {print $2}')
@@ -147,8 +169,39 @@ if ! "${VENV_DIR}/bin/python" -c "import deep_gemm" 2>/dev/null; then
   "${VENV_DIR}/bin/uv" pip install --python "${VENV_DIR}/bin/python" --index-url "${IDX}" --prerelease=allow sgl-deep-gemm || true
 fi
 
-# 持久化 /etc/profile.d/dsv41.sh（随 AutoDL 自定义镜像保留，优先使用 venv 内置 CUDA 13 nvcc >= 12.9）
+# INC-13: 强制对齐 venv 内 nvidia/cu13 的 nvcc 与 cuda-runtime/宿主机驱动版本 (13.0.*)，
+# 避免 unpinned nvcc 13.5 触发 CCCL "CUDA compiler and CUDA toolkit headers are incompatible" 报错；
+# 同时补齐 FlashInfer/Ninja 链接所需的 lib64 -> lib、无版本号 .so 与 stubs/libcuda.so 软链。
+echo "[INFO] 对齐 CUDA 13.0 nvcc/crt/nvvm/nvjitlink 并补齐 cu13/lib64 链接软链..."
+(
+  unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY || true
+  "${VENV_DIR}/bin/uv" pip install --python "${VENV_DIR}/bin/python" \
+    --index-url "${DOMESTIC_PYPI_INDEX}" \
+    'nvidia-cuda-nvcc==13.0.*' 'nvidia-cuda-crt==13.0.*' 'nvidia-nvvm==13.0.*' 'nvidia-nvjitlink==13.0.*'
+)
+
+# 持久化 /etc/profile.d/dsv41.sh（随 AutoDL 自定义镜像保留，优先使用 venv 内置 CUDA 13.0 nvcc >= 12.9）
 CU13_HOME=$(echo "${VENV_DIR}"/lib/python*/site-packages/nvidia/cu13 | awk '{print $1}')
+if [ -d "${CU13_HOME}/lib" ]; then
+  ln -sfn lib "${CU13_HOME}/lib64"
+  for f in "${CU13_HOME}/lib"/*.so.*; do
+    [ -e "$f" ] || continue
+    base=$(basename "$f")
+    unver="${base%%.so.*}.so"
+    if [ ! -e "${CU13_HOME}/lib/${unver}" ]; then
+      ln -sfn "${base}" "${CU13_HOME}/lib/${unver}"
+    fi
+  done
+  mkdir -p "${CU13_HOME}/lib/stubs"
+  if [ ! -e "${CU13_HOME}/lib/stubs/libcuda.so" ]; then
+    HOST_LIBCUDA=$(ldconfig -p | awk '/libcuda\.so\.1 / {print $NF; exit}')
+    if [ -n "${HOST_LIBCUDA}" ]; then
+      ln -sfn "${HOST_LIBCUDA}" "${CU13_HOME}/lib/stubs/libcuda.so"
+    elif [ -e /usr/local/cuda/lib64/stubs/libcuda.so ]; then
+      ln -sfn /usr/local/cuda/lib64/stubs/libcuda.so "${CU13_HOME}/lib/stubs/libcuda.so"
+    fi
+  fi
+fi
 cat <<EOF > /etc/profile.d/dsv41.sh
 export VENV_DIR=${VENV_DIR}
 export ADAPTER_DIR=${ADAPTER_DIR}
@@ -194,17 +247,23 @@ echo "[BUILD] 编译 ${ADAPTER_DIR}/librow_store.so ..."
 g++ -O2 -Wall -Wextra -Werror -std=c++17 -shared -fPIC -pthread \
   "${ADAPTER_DIR}/row_store.cpp" -o "${ADAPTER_DIR}/librow_store.so"
 
-# 验证全部核心导入、SM120 补丁与 deep_gemm NVCC 13.x 兼容性
+# 验证全部核心导入、SM120 补丁、memfd_create polyfill、deep_gemm 与 FlashInfer FP4 JIT
 PYTHONPATH="${ADAPTER_DIR}" DSV41_SM120_PATCH=1 "${VENV_DIR}/bin/python" - <<'PYEOF'
-import deep_gemm, flashinfer, sglang, torch, triton
+import os, deep_gemm, flashinfer, sglang, torch, triton
+from flashinfer.quantization.fp4_quantization import block_scale_interleave
 from sglang.kernels.ops.attention import flash_mla_sm120
 from sglang.srt.layers.attention.dsv4 import metadata as dsv4_meta
 
+fd = os.memfd_create("dsv41_setup_check", 0)
+os.close(fd)
 assert hasattr(flash_mla_sm120, "flashinfer_dsv4_decode_supports_num_heads")
 assert getattr(dsv4_meta.PagedIndexerMetadata, "_dsv41_sm120_patched", False)
 deep_gemm.set_pdl(True)
+x = torch.randint(0, 255, (128, 32), dtype=torch.uint8, device="cuda:0")
+y = block_scale_interleave(x)
+assert y.numel() == 4096
 print(f"[PASS] sglang={sglang.__version__} torch={torch.__version__} triton={triton.__version__} flashinfer={flashinfer.__version__}")
-print("[PASS] flash_mla_sm120 + PagedIndexerMetadata SM120 + deep_gemm NVCC 13.x 全部验证通过！")
+print("[PASS] memfd_create + flash_mla_sm120 + PagedIndexerMetadata SM120 + deep_gemm + FlashInfer FP4 JIT 全部验证通过！")
 PYEOF
 
 echo "============================================================"

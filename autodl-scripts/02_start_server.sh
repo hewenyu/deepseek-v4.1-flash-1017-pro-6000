@@ -111,11 +111,46 @@ free -h
 ULIMIT_L=$(ulimit -l)
 echo "ulimit -l = ${ULIMIT_L}"
 
-# 检查 /proc/meminfo 可用内存（Engram 表约 189 GiB）
-MEM_AVAIL_GIB=$(awk '/MemAvailable:/ {printf "%.1f", $2/1024/1024}' /proc/meminfo)
-echo "主机可用内存 MemAvailable: ${MEM_AVAIL_GIB} GiB"
-if awk "BEGIN {exit !(${MEM_AVAIL_GIB} < 210)}"; then
-  echo "[WARN] 主机可用内存 ${MEM_AVAIL_GIB} GiB 低于建议值 (210+ GiB)，但按规范仍优先尝试主机 RAM 卸载 Engram。"
+# 检查真实容器内存配额（优先 cgroup v2/v1 memory.max，避免误信宿主机 /proc/meminfo 1TiB 导致 page cache 顶满触发 direct-reclaim 抖动）
+HOST_MEM_TOTAL_GIB=$(awk '/MemTotal:/ {printf "%.1f", $2/1024/1024}' /proc/meminfo)
+HOST_MEM_AVAIL_GIB=$(awk '/MemAvailable:/ {printf "%.1f", $2/1024/1024}' /proc/meminfo)
+EFFECTIVE_MEM_LIMIT_GIB="${HOST_MEM_TOTAL_GIB}"
+CGROUP_LIMIT_BYTES=""
+CGROUP_CURR_BYTES=""
+if [ -r /sys/fs/cgroup/memory.max ]; then
+  CGROUP_LIMIT_BYTES=$(cat /sys/fs/cgroup/memory.max)
+  CGROUP_CURR_BYTES=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo "")
+elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+  CGROUP_LIMIT_BYTES=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes)
+  CGROUP_CURR_BYTES=$(cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || echo "")
+fi
+if [ -n "${CGROUP_LIMIT_BYTES}" ] && [ "${CGROUP_LIMIT_BYTES}" != "max" ] && [ "${CGROUP_LIMIT_BYTES}" -lt 9000000000000000 ] 2>/dev/null; then
+  CGROUP_LIMIT_GIB=$(awk "BEGIN {printf \"%.1f\", ${CGROUP_LIMIT_BYTES}/1073741824}")
+  CGROUP_CURR_GIB=$(awk "BEGIN {printf \"%.1f\", ${CGROUP_CURR_BYTES:-0}/1073741824}")
+  if awk "BEGIN {exit !(${CGROUP_LIMIT_GIB} < ${HOST_MEM_TOTAL_GIB})}"; then
+    EFFECTIVE_MEM_LIMIT_GIB="${CGROUP_LIMIT_GIB}"
+  fi
+  echo "内存配额检查: 宿主机 MemTotal=${HOST_MEM_TOTAL_GIB} GiB (Avail ${HOST_MEM_AVAIL_GIB} GiB) | 容器 cgroup 真实上限=${CGROUP_LIMIT_GIB} GiB (当前已用 ${CGROUP_CURR_GIB} GiB)"
+  # 若重启前残留模型分片 Page Cache 占用了 > 40% 的 cgroup 限额，先清理以防 194 GiB Engram + 新加载分片瞬间撞墙
+  if awk "BEGIN {exit !(${CGROUP_CURR_GIB} > ${EFFECTIVE_MEM_LIMIT_GIB} * 0.40)}"; then
+    echo "[PRECLEAN] 容器 cgroup 当前已用 ${CGROUP_CURR_GIB}/${EFFECTIVE_MEM_LIMIT_GIB} GiB，先释放模型分片陈旧 Page Cache (POSIX_FADV_DONTNEED)..."
+    "${VENV_DIR}/bin/python" - "${MODEL_DIR}" <<'PYEOF' || true
+import glob, os, sys
+for p in sorted(glob.glob(os.path.join(sys.argv[1], "model-*.safetensors"))):
+    try:
+        fd = os.open(p, os.O_RDONLY)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        os.close(fd)
+    except OSError:
+        pass
+PYEOF
+  fi
+else
+  echo "内存配额检查: 宿主机 MemTotal=${HOST_MEM_TOTAL_GIB} GiB (Avail ${HOST_MEM_AVAIL_GIB} GiB) | 容器 cgroup=无限制"
+fi
+export DSV41_EFFECTIVE_MEM_LIMIT_GIB="${EFFECTIVE_MEM_LIMIT_GIB}"
+if awk "BEGIN {exit !(${EFFECTIVE_MEM_LIMIT_GIB} < 250)}"; then
+  echo "[WARN] 真实内存上限 ${EFFECTIVE_MEM_LIMIT_GIB} GiB 低于建议值 (250+ GiB)，但按规范仍优先尝试主机 RAM 卸载 Engram。"
 fi
 
 # 检查 mlock 权限
@@ -241,48 +276,116 @@ start_engram_prewarm() {
   if [ -n "${WARMER_PID}" ] && kill -0 "${WARMER_PID}" 2>/dev/null; then
     return
   fi
-  local s47="${MODEL_DIR}/model-00047-of-00048.safetensors"
-  local s48="${MODEL_DIR}/model-00048-of-00048.safetensors"
-  if [ ! -f "${s47}" ] || [ ! -f "${s48}" ]; then
-    return
-  fi
-  echo "[PREWARM] 后台启动 8 路 16 MiB 顺序预热 (model-00047/00048 -> Linux Page Cache)，规避 AutoFS 4KB mmap 抖动..."
-  "${VENV_DIR}/bin/python" -u - "${s47}" "${s48}" > "${LOG_DIR}/engram_prewarm.log" 2>&1 <<'PYEOF' &
-import concurrent.futures, os, sys, time
+  echo "[PREWARM] 后台启动感知 cgroup 真实内存上限 (${DSV41_EFFECTIVE_MEM_LIMIT_GIB} GiB) 的滑动窗口顺序预热器，规避 AutoFS 4KB mmap 抖动与 cgroup direct-reclaim..."
+  "${VENV_DIR}/bin/python" -u - "${MODEL_DIR}" "${DSV41_EFFECTIVE_MEM_LIMIT_GIB}" > "${LOG_DIR}/engram_prewarm.log" 2>&1 <<'PYEOF' &
+import concurrent.futures, glob, os, re, sys, time
 
-files = sys.argv[1:]
+model_dir = sys.argv[1]
+eff_limit_gib = float(sys.argv[2])
+high_water_gib = max(eff_limit_gib - 75.0, eff_limit_gib * 0.80)
+files = sorted(glob.glob(os.path.join(model_dir, "model-*.safetensors")))
 
-def warm_slice(path, start, end, idx):
-    fd = os.open(path, os.O_RDONLY)
+def current_mem_gib():
+    for p in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        if os.path.exists(p):
+            try:
+                return int(open(p).read().strip()) / 1073741824.0
+            except OSError:
+                pass
+    # 无 cgroup 限额时按宿主机 MemTotal - MemAvailable 估算
+    info = {}
+    for line in open("/proc/meminfo"):
+        k, v = line.split(":", 1)
+        info[k] = int(v.strip().split()[0]) / 1048576.0
+    return info.get("MemTotal", 0.0) - info.get("MemAvailable", 0.0)
+
+def sglang_open_shards():
+    indices = set()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+            if b"sglang::scheduler" not in cmd:
+                continue
+            for line in open(f"/proc/{pid}/maps"):
+                m = re.search(r"model-(\d+)-of-\d+\.safetensors", line)
+                if m:
+                    indices.add(int(m.group(1)))
+        except OSError:
+            pass
+    return indices
+
+def drop_shard(path):
     try:
-        pos = start
-        t0 = time.monotonic()
-        chunk = 16 * 1024 * 1024
-        while pos < end:
-            buf = os.pread(fd, min(chunk, end - pos), pos)
-            if not buf:
-                break
-            pos += len(buf)
-        dt = max(time.monotonic() - t0, 1e-6)
-        print(f"[WARM DONE] slice {idx} ({os.path.basename(path)}): {(end-start)/1073741824:.1f} GiB in {dt:.1f}s ({(end-start)/dt/1048576:.1f} MiB/s)", flush=True)
-    finally:
+        fd = os.open(path, os.O_RDONLY)
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         os.close(fd)
+    except OSError:
+        pass
 
-t_all = time.monotonic()
-with concurrent.futures.ThreadPoolExecutor(8) as ex:
-    futs = []
-    idx = 0
-    for f in files:
-        sz = os.path.getsize(f)
-        step = sz // 4
-        for i in range(4):
-            s = i * step
-            e = sz if i == 3 else (i + 1) * step
-            futs.append(ex.submit(warm_slice, f, s, e, idx))
-            idx += 1
-    for fut in futs:
-        fut.result()
-print(f"[ALL WARMED] 189 GiB Engram shards warmed in {time.monotonic()-t_all:.1f}s", flush=True)
+def warm_file(path):
+    sz = os.path.getsize(path)
+    t0 = time.monotonic()
+    n_threads = 8 if sz > 20 * 1073741824 else 4
+    step = sz // n_threads
+    def _slice(s, e):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            pos = s
+            chunk = 16 * 1024 * 1024
+            while pos < e:
+                buf = os.pread(fd, min(chunk, e - pos), pos)
+                if not buf:
+                    break
+                pos += len(buf)
+        finally:
+            os.close(fd)
+    with concurrent.futures.ThreadPoolExecutor(n_threads) as ex:
+        futs = [ex.submit(_slice, i * step, sz if i == n_threads - 1 else (i + 1) * step) for i in range(n_threads)]
+        for fut in futs:
+            fut.result()
+    dt = max(time.monotonic() - t0, 1e-6)
+    print(f"[WARMED] {os.path.basename(path)} ({sz/1073741824:.1f} GiB) in {dt:.1f}s ({sz/dt/1048576:.1f} MiB/s) | mem={current_mem_gib():.1f}/{eff_limit_gib:.1f} GiB", flush=True)
+
+# 等待 SGLang 完成 194 GiB 共享 Engram 分配并进入权重加载阶段后再启动滑动窗口预热
+for _ in range(180):
+    if sglang_open_shards():
+        break
+    time.sleep(2)
+
+dropped = set()
+total = len(files)
+for idx, path in enumerate(files, start=1):
+    # 保证容器内存不逼近 cgroup 上限，避免 direct-reclaim 抖动
+    while current_mem_gib() > high_water_gib:
+        open_set = sglang_open_shards()
+        if not open_set:
+            break
+        min_open = min(open_set)
+        evicted = False
+        for old_idx in range(1, min_open):
+            if old_idx not in dropped and old_idx not in open_set:
+                drop_shard(files[old_idx - 1])
+                dropped.add(old_idx)
+                evicted = True
+        if evicted and current_mem_gib() <= high_water_gib:
+            break
+        time.sleep(5)
+    # 预热最后两个 94 GiB Engram 分片前，先回收前 46 个已完成分片的 Page Cache
+    if idx >= total - 1:
+        while True:
+            open_set = sglang_open_shards()
+            for old_idx in range(1, total - 1):
+                if old_idx not in open_set and old_idx not in dropped:
+                    drop_shard(files[old_idx - 1])
+                    dropped.add(old_idx)
+            if current_mem_gib() < max(eff_limit_gib - 115.0, 260.0) or (open_set and min(open_set) >= total - 1):
+                break
+            time.sleep(5)
+    warm_file(path)
+
+print("[ALL WARMED] Sliding-window prewarm complete.", flush=True)
 PYEOF
   WARMER_PID=$!
 }

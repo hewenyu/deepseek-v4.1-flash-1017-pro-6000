@@ -6,7 +6,7 @@
 |---|---|
 | **模型与版本** | `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e1088993b9b82de08f59de5be5a34e42170`（83 文件 / 48 分片 / 475.26 GiB） |
 | **目标硬件** | 4 × RTX PRO 6000 Blackwell（384 GB VRAM，`sm_120`，PCIe Gen 5）+ >= 88 vCPU / >= 440 GB RAM（实测 208 vCPU / 1 TiB RAM） |
-| **运行环境** | SGLang `0.5.23` + PyTorch `2.14.1+cu130` + `nvcc 13.5`（固化在 `/opt/dsv41-venv`，系统盘占比 ~35%，可直接保存 AutoDL 镜像） |
+| **运行环境** | SGLang `0.5.23` + PyTorch `2.14.1+cu130` + `nvcc 13.0.88`（固化在 `/opt/dsv41-venv`，系统盘占比 ~35%，可直接保存 AutoDL 镜像） |
 | **API 协议** | 同端口 `6008` 原生支持 OpenAI Chat (`/v1/chat/completions`)、OpenAI Responses (`/v1/responses`)、Anthropic Messages (`/v1/messages`) + `API_KEY` 鉴权 |
 | **上游参考** | [`deepseek-v4.1-flash-4x-rtx-pro-6000/`](deepseek-v4.1-flash-4x-rtx-pro-6000/)（仅作参考 Git Submodule，运行时零依赖） |
 
@@ -20,7 +20,7 @@
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — 硬件基线、三盘隔离与自定义镜像布局、Host-RAM Engram 与 `sm_120` 补丁设计
 - **[`docs/STAGE1-DOWNLOAD.md`](docs/STAGE1-DOWNLOAD.md)** — 阶段一 SOP（CPU 无卡机下载、监控与验收门禁）
 - **[`docs/STAGE2-DEPLOY.md`](docs/STAGE2-DEPLOY.md)** — 阶段二 SOP（4 卡 `/opt/dsv41-venv` 构建、保存镜像、SGLang 6008 起服与三协议/视觉/测速验收）
-- **[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)** — AutoDL 实测基准与标准化故障台账（`INC-01` ~ `INC-12`）
+- **[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)** — AutoDL 实测基准与标准化故障台账（`INC-01` ~ `INC-14`）
 
 > **AI 编程助手入口**：Codex / Antigravity 请直接阅读 [`AGENTS.md`](AGENTS.md)；Claude Code 请阅读 [`CLAUDE.md`](CLAUDE.md)。
 

@@ -135,3 +135,31 @@ Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](
 - **Symptom**: `ssh autodl-gpu "pkill -f 'sglang.launch_server'"` exits with code `255` immediately without running subsequent commands.
 - **Root Cause**: `pkill -f` matches its own `bash -c` command line!
 - **Resolution**: Always bracket the first character, e.g. `pkill -f '[s]glang\.launch_server'`.
+
+---
+
+### INC-13: FlashInfer `fp4_quantization_120f` JIT Fails on Unpinned `nvcc 13.5` and Missing `cu13/lib64` / `libcudart.so`
+- **Symptom** (two sequential Ninja failures right after `48/48` shards load during `postprocess_weights` -> `mxfp4_flashinfer_cutlass_moe.py:173` -> `block_scale_interleave`):
+  1. `cuda_toolkit.h:41:8: error: #error "CUDA compiler and CUDA toolkit headers are incompatible, please check your include paths"`
+  2. `/usr/bin/ld: cannot find -lcudart: No such file or directory` when linking with `-L.../nvidia/cu13/lib64 -L.../nvidia/cu13/lib64/stubs -lcudart -lcuda`.
+- **Root Cause**:
+  1. `torch==2.14.1+cu130` and AutoDL's host driver (`580.95.05`) are **CUDA 13.0** (`nvidia-cuda-runtime==13.0.96`, `CUDART_VERSION=13000`), while an unpinned `nvidia-cuda-nvcc` pulls **13.5.37** (`nvidia-cuda-crt`/`nvvm`/`nvjitlink` `13.5.37`). FlashInfer's CCCL header rejects the 13.5 vs 13.0 mismatch.
+  2. Python's `nvidia/cu13` wheel places `.so` files in `nvidia/cu13/lib/` (not `lib64/`) and ships only SONAME-versioned files (`libcudart.so.13`), omitting unversioned `libcudart.so` and `lib64/stubs/libcuda.so` expected by Ninja/FlashInfer.
+- **Resolution** (baked into `01_setup_venv.sh`):
+  1. Pin `'nvidia-cuda-nvcc==13.0.*' 'nvidia-cuda-crt==13.0.*' 'nvidia-nvvm==13.0.*' 'nvidia-nvjitlink==13.0.*'` (resolves to `13.0.88`, matching `CUDART_VERSION=13000`, `deep_gemm >= 12.9`, and host driver `580.95.05`).
+  2. Symlink `nvidia/cu13/lib64 -> lib`, create unversioned `*.so -> *.so.*` symlinks inside `nvidia/cu13/lib/`, and link `nvidia/cu13/lib/stubs/libcuda.so -> /usr/lib/x86_64-linux-gnu/libcuda.so.1`.
+- **Verification**: Standalone `block_scale_interleave(torch.randint(0, 255, (128, 32), dtype=torch.uint8, device="cuda:0"))` JIT-compiles `fp4_quantization_120f.so` and returns `torch.Size([4096]) torch.uint8 cuda:0` cleanly.
+
+---
+
+### INC-14: Container cgroup `memory.max` (440 GiB) vs Host `/proc/meminfo` (1.0 TiB) Triggers Severe Direct-Reclaim Thrashing
+- **Symptom**: `free -h` and `/proc/meminfo` report `1.0 TiB` RAM with `766 GiB` available, yet after pre-warming 189 GiB (`model-00047/00048`) and launching SGLang (194 GiB pinned `Shmem`), shard loading collapses from ~12 s/shard to **> 10 min/shard** (`1/48` stuck for 11 minutes, `AutoFS` 1 MB read latency 500–1900 ms).
+- **Root Cause**:
+  1. Inside Linux containers (AutoDL, Kubernetes, Docker, Slurm), `free -h` and `/proc/meminfo` report the **host's** total RAM (`1.0 TiB`), NOT the container's real cgroup memory quota!
+  2. Reading `/sys/fs/cgroup/memory.max` revealed the container's actual quota is **`440.0 GiB`** (`472,446,402,560` bytes), and `memory.current` was pegged at **`438.0 / 440.0 GiB`** (`workingset_refault_file = 21M`, `pgscan = 118M`, `pgsteal = 87M`).
+  3. Because `194 GiB` (`Shmem` Engram) + `~189 GiB` (pre-warmed `47/48` `active_file`) + `~40 GiB` (Python RSS) consumed `~423 GiB` of the `440 GiB` cgroup budget, every 4 KB `mmap` fault on shards `00001..00046` forced synchronous kernel cgroup direct-reclaim thrashing.
+- **Resolution (Mandatory Preflight in ANY Environment)**:
+  1. **Always check container cgroup memory limits upfront** (`/sys/fs/cgroup/memory.max` + `memory.current` on cgroup v2, or `/sys/fs/cgroup/memory/memory.limit_in_bytes` on cgroup v1) alongside `/proc/meminfo` — baked into both `01_setup_venv.sh` and `02_start_server.sh`.
+  2. Before launching SGLang, if stale shard Page Cache pushes `memory.current > 40%` of the real cgroup limit, release stale caches via `os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)`.
+  3. Never blindly pre-warm `47/48` (`189 GiB`) *before* shards `01..46` finish on a 440 GiB container. Use the **cgroup-aware sliding-window pre-warmer** in `02_start_server.sh` that keeps `memory.current < limit - 75 GiB`, drops completed shards via `POSIX_FADV_DONTNEED`, and warms `47/48` only after `01..46` are evicted.
+- **Verification**: Calling `POSIX_FADV_DONTNEED` on shards `15..48` dropped `cgroup memory.current` from `389 GiB` -> `210 GiB`; shard loading immediately jumped from 1 shard / 11 min to **3–4 seconds per shard** (`3/48 -> 8/48` in 18s), and sliding-window pre-warming sustained `92–172 MiB/s` while keeping cgroup usage steady at ~`220–360 / 440 GiB`.
