@@ -16,4 +16,4 @@
 ## 推荐阅读顺序
 
 1. **首次部署 / 人工运维**：[`ARCHITECTURE.md`](ARCHITECTURE.md) → [`STAGE1-DOWNLOAD.md`](STAGE1-DOWNLOAD.md) → [`STAGE2-DEPLOY.md`](STAGE2-DEPLOY.md)，遇错查 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)。
-2. **AI Coding Agent（Claude Code / Codex / Antigravity）**：先读根目录 [`AGENTS.md`](../AGENTS.md)（或 [`CLAUDE.md`](../CLAUDE.md)），再按当前阶段读取对应 SOP 与 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)。
+2. **AI Coding Agent（Claude Code / Codex / Antigravity）**：先读根目录 [`AGENTS.md`](../../../AGENTS.md)（或 [`CLAUDE.md`](../../../CLAUDE.md)），再按当前阶段读取对应 SOP 与 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)。

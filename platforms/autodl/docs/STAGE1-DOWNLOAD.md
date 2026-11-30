@@ -59,21 +59,20 @@ rm -rf /root/autodl-tmp/pip_cache/*
 
 ```bash
 source /etc/network_turbo
-git clone https://github.com/sybil-solutions/deepseek-v4.1-flash-4x-rtx-pro-6000 /root/autodl-fs/sybil-ds41
-mkdir -p /root/autodl-fs/sybil-ds41/autodl-scripts
+git clone <this-repo-url> /root/autodl-fs/ds41-deploy
 ```
 
-将本仓库 [`autodl-scripts/`](../autodl-scripts/) 下的 5 个脚本同步至 `/root/autodl-fs/sybil-ds41/autodl-scripts/` 并赋予可执行权限（例如本地通过 `scp autodl-scripts/*.sh autodl-cpu:/root/autodl-fs/sybil-ds41/autodl-scripts/`）。
+确认 `/root/autodl-fs/ds41-deploy/platforms/autodl/scripts/` 下的脚本均具备可执行权限（`chmod +x /root/autodl-fs/ds41-deploy/platforms/autodl/scripts/*.sh`）。
 
 ---
 
 ## 4. 启动后台断点续传下载
 
-[`00_download_model.sh`](../autodl-scripts/00_download_model.sh) 默认采用已实测最优的 **`HF 标准 LFS + AutoDL network_turbo + aria2c -j 1 -x 8 -s 8`** 方案（绕开 `hf_xet` 401 与公网 100 Mbps 带宽墙，顺序写 `AutoFS`，稳态 `48–54 MiB/s`，约 2–2.5 小时完成；详见 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)）：
+[`00_download_model.sh`](../scripts/00_download_model.sh) 默认采用已实测最优的 **`HF 标准 LFS + AutoDL network_turbo + aria2c -j 1 -x 8 -s 8`** 方案（绕开 `hf_xet` 401 与公网 100 Mbps 带宽墙，顺序写 `AutoFS`，稳态 `48–54 MiB/s`，约 2–2.5 小时完成；详见 [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)）：
 
 ```bash
 tmux new-session -d -s ds41-dl \
-  'bash /root/autodl-fs/sybil-ds41/autodl-scripts/00_download_model.sh 2>&1 | tee -a /root/autodl-tmp/logs/download_hf_aria2.log'
+  'bash /root/autodl-fs/ds41-deploy/platforms/autodl/scripts/00_download_model.sh 2>&1 | tee -a /root/autodl-tmp/logs/download_hf_aria2.log'
 ```
 
 ### 常用进度监控命令
@@ -99,11 +98,11 @@ df -h / /root/autodl-tmp /root/autodl-fs
 
 ## 5. 阶段一验收门禁（释放 CPU 实例前必须全部通过）
 
-下载完成后 `00_download_model.sh` 会自动运行 [`00_verify_model.sh`](../autodl-scripts/00_verify_model.sh)。释放实例前强烈建议补跑一次全量 SHA256/Git-blob 校验：
+下载完成后 `00_download_model.sh` 会自动运行 [`00_verify_model.sh`](../scripts/00_verify_model.sh)。释放实例前强烈建议补跑一次全量 SHA256/Git-blob 校验：
 
 ```bash
 source /etc/network_turbo
-VERIFY_HASH=1 bash /root/autodl-fs/sybil-ds41/autodl-scripts/00_verify_model.sh
+VERIFY_HASH=1 bash /root/autodl-fs/ds41-deploy/platforms/autodl/scripts/00_verify_model.sh
 ```
 
 验收清单：
@@ -113,4 +112,4 @@ VERIFY_HASH=1 bash /root/autodl-fs/sybil-ds41/autodl-scripts/00_verify_model.sh
 - [ ] `48 / 48` 个 `.safetensors` 分片与 `model.safetensors.index.json` 完全一致
 - [ ] 全量 `83 / 83` 文件大小与 SHA256/Git-blob 校验通过（`VERIFY_HASH=1`）
 - [ ] 系统盘 `/` 使用率 `< 80%`
-- [ ] `/root/autodl-fs/sybil-ds41/autodl-scripts/` 内阶段二脚本已就绪
+- [ ] `/root/autodl-fs/ds41-deploy/platforms/autodl/scripts/` 内阶段二脚本已就绪

@@ -59,10 +59,10 @@ Measured on the same AutoDL CPU instance writing to `/root/autodl-fs` (`AutoFS`,
 ---
 
 ### INC-05: Upstream `sybil-ds41` Docker-Only & 128 GB Host Assumptions
-Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](../deepseek-v4.1-flash-4x-rtx-pro-6000/) and AutoDL's no-Docker high-RAM container were resolved in our standalone [`patches/`](../patches/) directory:
-1. **Coupled `sitecustomize.py` Guard**: Upstream only activates when `DSV41_SOURCE` is set. Our [`patches/adapter/sitecustomize.py`](../patches/adapter/sitecustomize.py) decouples `DSV41_SM120_PATCH=1` (always on) from `DSV41_USE_SYBIL_ENGRAM=1` (optional fallback).
-2. **Hard `mlock` Abort in `row_store.cpp`**: Our [`patches/adapter/row_store.cpp`](../patches/adapter/row_store.cpp) degrades `mlock` failure to a warning when `DSV41_ALLOW_UNLOCKED_RAM=1`.
-3. **Hardcoded `libcudart.so` Paths**: Our [`patches/adapter/engram_backend.py`](../patches/adapter/engram_backend.py) searches `CUDA_HOME`, `VIRTUAL_ENV`, `/opt/dsv41-venv`, `/root/miniconda3`, and `/usr/local/cuda*/lib64`.
+Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](../../../deepseek-v4.1-flash-4x-rtx-pro-6000/) and AutoDL's no-Docker high-RAM container were resolved in our standalone [`patches/`](../../../patches/) directory:
+1. **Coupled `sitecustomize.py` Guard**: Upstream only activates when `DSV41_SOURCE` is set. Our [`patches/adapter/sitecustomize.py`](../../../patches/adapter/sitecustomize.py) decouples `DSV41_SM120_PATCH=1` (always on) from `DSV41_USE_SYBIL_ENGRAM=1` (optional fallback).
+2. **Hard `mlock` Abort in `row_store.cpp`**: Our [`patches/adapter/row_store.cpp`](../../../patches/adapter/row_store.cpp) degrades `mlock` failure to a warning when `DSV41_ALLOW_UNLOCKED_RAM=1`.
+3. **Hardcoded `libcudart.so` Paths**: Our [`patches/adapter/engram_backend.py`](../../../patches/adapter/engram_backend.py) searches `CUDA_HOME`, `VIRTUAL_ENV`, `/opt/dsv41-venv`, `/root/miniconda3`, and `/usr/local/cuda*/lib64`.
 4. **SM120 Sparse Prefill Buffer Overwrite**: See `INC-07`.
 
 ---
@@ -80,7 +80,7 @@ Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](
 ### INC-07: Blindly Overwriting `flash_mla_sm120.py` Breaks `sglang 0.5.23`
 - **Symptom**: `sglang 0.5.23` ships a newer `flash_mla_sm120.py` (753 lines) containing two new symbols (`_flashinfer_dsv4_decode_capabilities`, `flashinfer_dsv4_decode_supports_num_heads`) that do NOT exist in `sybil-ds41/runtime/flash_mla_sm120.py` (730 lines), while still missing the `buffer_tag="extra"` prefill fix.
 - **Root Cause**: Upstream `sybil-ds41` targeted an earlier SGLang snapshot.
-- **Resolution**: Never copy `sybil-ds41/runtime/flash_mla_sm120.py` verbatim. Always apply our surgical, idempotent 3-hunk patcher [`patches/patch_flash_mla_sm120.py`](../patches/patch_flash_mla_sm120.py) on top of SGLang's original file.
+- **Resolution**: Never copy `sybil-ds41/runtime/flash_mla_sm120.py` verbatim. Always apply our surgical, idempotent 3-hunk patcher [`patches/patch_flash_mla_sm120.py`](../../../patches/patch_flash_mla_sm120.py) on top of SGLang's original file.
 - **Verification**: `flashinfer_dsv4_decode_supports_num_heads` preserved AND `buffer_tag="extra"` active.
 
 ---
@@ -105,7 +105,7 @@ Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](
   AttributeError: module 'os' has no attribute 'memfd_create'
   ```
 - **Root Cause**: AutoDL's Miniconda Python 3.12 binary was built against an older glibc sysroot that omitted `os.memfd_create`, even though the host kernel (`Linux 5.15+`) natively supports `SYS_memfd_create` (syscall `319` on `x86_64`, `279` on `aarch64`).
-- **Resolution**: Polyfill `os.memfd_create` via `ctypes.CDLL("libc.so.6", use_errno=True).syscall(319, ...)` inside [`patches/adapter/sitecustomize.py`](../patches/adapter/sitecustomize.py).
+- **Resolution**: Polyfill `os.memfd_create` via `ctypes.CDLL("libc.so.6", use_errno=True).syscall(319, ...)` inside [`patches/adapter/sitecustomize.py`](../../../patches/adapter/sitecustomize.py).
 - **Verification**: `os.memfd_create("dsv41_smoke", 0)` returns a valid fd; SGLang allocates and pins the 194 GiB shared host-RAM Engram table (`cudaHostRegister`) across all 4 TP ranks cleanly.
 
 ---
@@ -184,5 +184,5 @@ Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](
 - **Root Cause**:
   1. `sgl-deep-gemm==0.2.3.post2` ships SM120 dense FP4 MQA kernels (`sm120_fp4_mqa_logits.cuh`, `sm120_fp4_paged_mqa_logits.cuh`), but `sm100_sparse_mqa_logits.cuh` (`fp8_fp4_paged_sparse_mqa_logits`) is **SM100/B200-only**. Therefore `deep_gemm_wrapper/configurer.py` sets `DEEPGEMM_BLACKWELL = get_platform().is_sm100` -> `DEEPGEMM_PAGED_SPARSE_MQA_LOGITS = False` on `sm_120`.
   2. However, `v41_indexer/__init__.py` gates `DenseBlocksBackend` on `if not is_sm100_or_newer()` (which returns `True` on `sm_120` because capability `12 >= 10`), falling straight into the `if not DEEPGEMM_PAGED_SPARSE_MQA_LOGITS: raise RuntimeError(...)` check instead of returning `(dense_blocks, dense_blocks)`.
-- **Resolution**: Patch `sglang.srt.layers.attention.dsv4.v41_indexer.make_candidate_indexer` inside [`patches/adapter/sitecustomize.py`](../patches/adapter/sitecustomize.py) (under `DSV41_SM120_PATCH=1`) so that when `get_platform().is_sm120 and not DEEPGEMM_PAGED_SPARSE_MQA_LOGITS`, it returns `(dense_blocks, dense_blocks)` (keeping native SM120 DeepGEMM prefill `sm120_fp4_mqa_logits.cuh` enabled via `use_deep_gemm_prefill=True`).
+- **Resolution**: Patch `sglang.srt.layers.attention.dsv4.v41_indexer.make_candidate_indexer` inside [`patches/adapter/sitecustomize.py`](../../../patches/adapter/sitecustomize.py) (under `DSV41_SM120_PATCH=1`) so that when `get_platform().is_sm120 and not DEEPGEMM_PAGED_SPARSE_MQA_LOGITS`, it returns `(dense_blocks, dense_blocks)` (keeping native SM120 DeepGEMM prefill `sm120_fp4_mqa_logits.cuh` enabled via `use_deep_gemm_prefill=True`).
 - **Verification**: Standalone smoke check confirms `make_candidate_indexer` returns `(DenseBlocksBackend, DenseBlocksBackend)` with `use_dg_prefill=True` on RTX PRO 6000 (`sm_120`).

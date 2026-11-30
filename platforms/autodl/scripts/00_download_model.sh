@@ -37,7 +37,8 @@ ARIA2_SPLITS="${ARIA2_SPLITS:-8}"
 MAX_ROUNDS="${MAX_ROUNDS:-200}"
 PY_BIN="/root/autodl-tmp/dl-venv/bin/python"
 [ -x "${PY_BIN}" ] || PY_BIN="$(command -v python3)"
-VERIFY_SCRIPT="/root/autodl-fs/sybil-ds41/autodl-scripts/00_verify_model.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERIFY_SCRIPT="${VERIFY_SCRIPT:-${SCRIPT_DIR}/00_verify_model.sh}"
 
 mkdir -p "${LOCAL_DIR}" /root/autodl-tmp/logs /root/autodl-tmp/tmp
 

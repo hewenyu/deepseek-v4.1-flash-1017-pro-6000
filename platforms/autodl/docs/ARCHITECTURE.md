@@ -11,8 +11,8 @@
 | **模型仓库** | `deepseek-ai/DeepSeek-V4.1-Flash-1017` |
 | **锁定 Revision** | `1bae0e1088993b9b82de08f59de5be5a34e42170` |
 | **权重精度与规模** | MXFP4 MoE + MXFP8 稠密权重 + 原生 FP8 Engram（共 83 文件 / 48 个 `.safetensors` / **475.26 GiB**） |
-| **本仓库独立补丁** | [`patches/`](../patches/)（完全自包含，运行时**不依赖**上游 submodule） |
-| **上游参考（Submodule）** | [`deepseek-v4.1-flash-4x-rtx-pro-6000`](../deepseek-v4.1-flash-4x-rtx-pro-6000/)（仅作对照参考） |
+| **本仓库独立补丁** | [`patches/`](../../../patches/)（完全自包含，运行时**不依赖**上游 submodule） |
+| **上游参考（Submodule）** | [`deepseek-v4.1-flash-4x-rtx-pro-6000`](../../../deepseek-v4.1-flash-4x-rtx-pro-6000/)（仅作对照参考） |
 | **阶段二 GPU** | `4 × NVIDIA RTX PRO 6000 Blackwell`（96 GB GDDR7 × 4 = 384 GB VRAM，计算能力 **`sm_120`**，PCIe Gen 5 x16，无 NVLink；双 NUMA 节点间为 `SYS` 拓扑） |
 | **阶段二主机** | `88~208 vCPU / 440 GB~1 TiB RAM`，驱动 `580.95.05`（CUDA 13.0），基础镜像 `PyTorch 2.8.0 / Python 3.12 / CUDA 12.8` |
 | **实测推理栈** | `sglang 0.5.23` + `torch 2.14.1+cu130` + `sglang-kernel 0.4.10` + `sgl-deep-gemm 0.2.3.post2` + `flashinfer 0.7.2` + venv 内置 `nvcc 13.5.37` |
@@ -51,18 +51,18 @@ flowchart LR
 
 ## 3. 本仓库独立补丁（`patches/`）与 SM120 / AutoDL 适配设计
 
-本仓库在 [`patches/`](../patches/) 中完整维护了全部 AutoDL 无 Docker 适配代码，运行时无需依赖上游仓库：
+本仓库在 [`patches/`](../../../patches/) 中完整维护了全部 AutoDL 无 Docker 适配代码，运行时无需依赖上游仓库：
 
-1. **SM120 Sparse MLA 增量补丁（[`patches/patch_flash_mla_sm120.py`](../patches/patch_flash_mla_sm120.py)）**：
+1. **SM120 Sparse MLA 增量补丁（[`patches/patch_flash_mla_sm120.py`](../../../patches/patch_flash_mla_sm120.py)）**：
    - 在 `sglang 0.5.23` 原生 `flash_mla_sm120.py` 之上做幂等 3 处精准补丁，**完整保留** `0.5.23` 新增的 `flashinfer_dsv4_decode_supports_num_heads`，同时叠加 V4.1 ratio-1/2 prefill 64-token 切页的独立 `buffer_tag="extra"` 缓存修复（避免覆盖 SWA 缓冲）。
-2. **解耦版 `sitecustomize.py` + `os.memfd_create` Polyfill（[`patches/adapter/sitecustomize.py`](../patches/adapter/sitecustomize.py)）**：
+2. **解耦版 `sitecustomize.py` + `os.memfd_create` Polyfill（[`patches/adapter/sitecustomize.py`](../../../patches/adapter/sitecustomize.py)）**：
    - **AutoDL Conda Python 3.12 兼容修复**：通过 `libc.syscall(SYS_memfd_create=319)` 为缺少 `os.memfd_create` 的 AutoDL Conda Python 透明补齐接口，使 SGLang 原生共享主机内存 Engram 表（`_HostTable._open_shared_fd`）正常分配 194 GiB 共享锁页内存；
    - **SM120 `PagedIndexerMetadata` 补丁解耦**：默认 `DSV41_SM120_PATCH=1` 独立生效，强制 `_IS_SM120 and compress_ratio in (1, 2)` 设置 `force_deep_gemm_metadata = True`，不再绑定 `DSV41_SOURCE`。
 3. **CUDA 13.5 `nvcc` 自动切换**：
    - `sgl-deep-gemm` 在 `sm_120` 上强制要求 `nvcc >= 12.9`；`/etc/profile.d/dsv41.sh` 与 `02_start_server.sh` 自动将 `CUDA_HOME` / `PATH` 优先指向 `/opt/dsv41-venv/lib/python3.12/site-packages/nvidia/cu13`（`nvcc 13.5.37`），无需重装宿主机 CUDA。
 4. **Engram 卸载与 `mlock` 降级兜底**：
    - 优先使用 SGLang 原生主机 RAM 卸载（`SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1` 或 `--engram-config '{"placement": "cpu"}'`），4 卡通过 `memfd` 共享同一份 ~189 GiB 物理内存并经 `cudaHostRegister` 零拷贝访问；
-   - 若未来遇到 `ulimit -l` 受限的容器，自动降级至 [`patches/adapter/row_store.cpp`](../patches/adapter/row_store.cpp)（`DSV41_ALLOW_UNLOCKED_RAM=1`）+ [`patches/adapter/engram_backend.py`](../patches/adapter/engram_backend.py)（支持 `/opt/dsv41-venv` 的 `libcudart.so` 检索），绝不因 `mlock` 权限中断启动。
+   - 若未来遇到 `ulimit -l` 受限的容器，自动降级至 [`patches/adapter/row_store.cpp`](../../../patches/adapter/row_store.cpp)（`DSV41_ALLOW_UNLOCKED_RAM=1`）+ [`patches/adapter/engram_backend.py`](../../../patches/adapter/engram_backend.py)（支持 `/opt/dsv41-venv` 的 `libcudart.so` 检索），绝不因 `mlock` 权限中断启动。
 5. **严禁 B200 (`sm_100`) 算子 & 跨 NUMA PCIe 容错**：
    - 严禁 `--enable-nvidia-megakernel`；保留 DSpark block 5、`--enable-decoder-swa-bounded-replay`、`--chunked-prefill-size 2048`、`--min-free-slots-delay 1`、原生视觉（`triton_attn`）、`--tool-call-parser deepseekv41`、`--reasoning-parser deepseek-v41`。
    - 4 卡跨 NUMA（`SYS`）无 NVLink 拓扑下使用 `NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 --disable-custom-all-reduce` 避免跨 NUMA P2P 挂死。

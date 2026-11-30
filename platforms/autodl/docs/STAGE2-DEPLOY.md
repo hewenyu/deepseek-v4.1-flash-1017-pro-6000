@@ -6,10 +6,10 @@
 
 ## 1. 首次构建与系统盘固化（保存自定义镜像后可跳过此步）
 
-将本仓库（含 [`autodl-scripts/`](../autodl-scripts/) 与 [`patches/`](../patches/)）同步至 `/root/autodl-fs/ds41-deploy`（或 `/root/autodl-fs/sybil-ds41`），执行 [`01_setup_venv.sh`](../autodl-scripts/01_setup_venv.sh)：
+将本仓库（含 [`platforms/autodl/scripts/`](../scripts/) 与 [`patches/`](../../../patches/)）同步至 `/root/autodl-fs/ds41-deploy`，执行 [`01_setup_venv.sh`](../scripts/01_setup_venv.sh)：
 
 ```bash
-bash /root/autodl-fs/ds41-deploy/autodl-scripts/01_setup_venv.sh
+bash /root/autodl-fs/ds41-deploy/platforms/autodl/scripts/01_setup_venv.sh
 ```
 
 脚本自动完成以下 6 步（**不依赖上游 submodule**）：
@@ -17,10 +17,10 @@ bash /root/autodl-fs/ds41-deploy/autodl-scripts/01_setup_venv.sh
 2. **动态缓存锁定**：将 `TMPDIR`、`HF_HOME`、`PIP_CACHE_DIR`、`UV_CACHE_DIR`、`TRITON_CACHE_DIR`、`TORCH_EXTENSIONS_DIR`、`FLASHINFER_WORKSPACE_BASE`、`DG_JIT_CACHE_DIR` 全部锁在 `/root/autodl-tmp`。
 3. **构建固化环境 `/opt/dsv41-venv`**：
    - 使用 `uv` 显式指定 `--index-url https://mirrors.aliyun.com/pypi/simple`（避开 `INC-06`：`uv` 不读 `/etc/pip.conf`）安装 `sglang[all]`（`0.5.23`）、`torch 2.14.1+cu130`、`sglang-kernel`、`sgl-deep-gemm`、`flashinfer` 等；
-   - 生成 `/etc/profile.d/dsv41.sh`，自动将 `CUDA_HOME` 指向 venv 内置 `nvidia/cu13`（`nvcc 13.5.37`，避开 `INC-08`：`deep_gemm` 要求 `nvcc >= 12.9`）。
+   - 生成 `/etc/profile.d/dsv41.sh`，自动将 `CUDA_HOME` 指向 venv 内置 `nvidia/cu13`（`nvcc 13.0.88`，避开 `INC-08`/`INC-13`）。
 4. **应用本仓库独立 SM120 补丁**：
-   - 运行 [`patches/patch_flash_mla_sm120.py`](../patches/patch_flash_mla_sm120.py) 增量修补 `flash_mla_sm120.py`（避开 `INC-07`）；
-   - 复制 [`patches/adapter/`](../patches/adapter/) 至 `/opt/dsv41-adapter`（含 `os.memfd_create` polyfill 避开 `INC-09`、`DSV41_SM120_PATCH=1`、`DSV41_ALLOW_UNLOCKED_RAM=1`）并编译 `librow_store.so`。
+   - 运行 [`patches/patch_flash_mla_sm120.py`](../../../patches/patch_flash_mla_sm120.py) 增量修补 `flash_mla_sm120.py`（避开 `INC-07`）；
+   - 复制 [`patches/adapter/`](../../../patches/adapter/) 至 `/opt/dsv41-adapter`（含 `os.memfd_create` polyfill 避开 `INC-09`、`DSV41_SM120_PATCH=1`、`DSV41_ALLOW_UNLOCKED_RAM=1`）并编译 `librow_store.so`。
 5. **清空下载缓存**：删除 `/root/autodl-tmp/pip_cache` 与 `uv_cache`。
 6. **体积与能力验收**：验证 `/` 仅占约 **35%（~11 GB / 30 GB）**，所有核心模块与 `deep_gemm.set_pdl(True)` 校验通过。
 
@@ -30,11 +30,11 @@ bash /root/autodl-fs/ds41-deploy/autodl-scripts/01_setup_venv.sh
 
 ## 2. 启动 4 卡 SGLang 服务（对接 AutoDL 自定义服务端口 `6008`）
 
-建议在 `tmux` 会话中启动 [`02_start_server.sh`](../autodl-scripts/02_start_server.sh)（对于跨 NUMA `SYS` 拓扑的 4 卡 PCIe 节点，推荐直接带 `NCCL_P2P_DISABLE=1`）：
+建议在 `tmux` 会话中启动 [`02_start_server.sh`](../scripts/02_start_server.sh)（对于跨 NUMA `SYS` 拓扑的 4 卡 PCIe 节点，推荐直接带 `NCCL_P2P_DISABLE=1`）：
 
 ```bash
 tmux new-session -d -s ds41-srv \
-  'PORT=6008 ENABLE_API_KEY=1 NCCL_P2P_DISABLE=1 bash /root/autodl-fs/ds41-deploy/autodl-scripts/02_start_server.sh 2>&1 | tee -a /root/autodl-tmp/logs/launcher_6008.log'
+  'PORT=6008 ENABLE_API_KEY=1 NCCL_P2P_DISABLE=1 bash /root/autodl-fs/ds41-deploy/platforms/autodl/scripts/02_start_server.sh 2>&1 | tee -a /root/autodl-tmp/logs/launcher_6008.log'
 
 # 实时查看日志
 tail -f /root/autodl-tmp/logs/sglang_server.log
@@ -83,10 +83,10 @@ tail -f /root/autodl-tmp/logs/sglang_server.log
 
 ## 3. 全协议 API 与性能验收
 
-待 `http://127.0.0.1:6008/health` 返回 200 后，执行 [`03_verify_api.sh`](../autodl-scripts/03_verify_api.sh)：
+待 `http://127.0.0.1:6008/health` 返回 200 后，执行 [`03_verify_api.sh`](../scripts/03_verify_api.sh)：
 
 ```bash
-BASE_URL=http://127.0.0.1:6008 bash /root/autodl-fs/ds41-deploy/autodl-scripts/03_verify_api.sh
+BASE_URL=http://127.0.0.1:6008 bash /root/autodl-fs/ds41-deploy/platforms/autodl/scripts/03_verify_api.sh
 ```
 
 ### 阶段二验收门禁

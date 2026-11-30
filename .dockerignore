@@ -1,0 +1,14 @@
+.git
+.github
+.gitignore
+.gitmodules
+deepseek-v4.1-flash-4x-rtx-pro-6000
+platforms/autodl
+models
+logs
+state
+__pycache__
+*.pyc
+*.log
+*.safetensors
+.DS_Store

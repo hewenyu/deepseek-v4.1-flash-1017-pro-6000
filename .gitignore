@@ -1,0 +1,31 @@
+# Secrets & runtime state (NEVER commit)
+*.key
+*.pem
+.env
+.env.*
+api-key
+state/
+logs/
+*.log
+
+# Model weights & caches
+models/
+*.safetensors
+*.bin
+*.incomplete
+*.aria2
+hf_home/
+.cache/
+
+# Python / C++ build artifacts
+__pycache__/
+*.py[cod]
+*.so
+*.o
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

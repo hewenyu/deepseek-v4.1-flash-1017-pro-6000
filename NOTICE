@@ -1,0 +1,11 @@
+The deployment scripts, Dockerfiles, and standalone adapter files in this
+repository are provided under the MIT License (see LICENSE).
+
+patches/patch_flash_mla_sm120.py patches SGLang's flash_mla_sm120.py, which is
+licensed under the Apache License 2.0. The Engram storage adapter components in
+patches/adapter/ were adapted from sybil-solutions/deepseek-v4.1-flash-4x-rtx-pro-6000
+(MIT License, Copyright (c) 2026 0xSero).
+
+SGLang, FlashInfer, DeepGEMM, PyTorch, NVIDIA CUDA components, and DeepSeek
+model weights retain their respective upstream licenses. This repository does
+not redistribute model weights.

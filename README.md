@@ -1,43 +1,114 @@
-# DeepSeek-V4.1-Flash-1017 AutoDL Deployment
+# DeepSeek-V4.1-Flash-1017 on 4× RTX PRO 6000 Blackwell
 
-在 **AutoDL 无 Docker 容器环境** 下分两阶段部署官方原生满血版 `deepseek-ai/DeepSeek-V4.1-Flash-1017`（MXFP4 MoE + MXFP8 稠密 + 原生 FP8 Engram，475.26 GiB）到 **4 × NVIDIA RTX PRO 6000 Blackwell (`sm_120`, >= 440 GB RAM)** 的**100% 自包含**脚本、补丁与标准化文档仓库（支持直接固化至系统盘做成 AutoDL 自定义镜像，以及 AutoDL 自定义服务暴露三协议 API）。
+Production-ready, multi-platform deployment toolkit, standalone `sm_120` runtime patches, and verification suite for serving native **`deepseek-ai/DeepSeek-V4.1-Flash-1017`** (`475.26 GiB`: MXFP4 MoE + MXFP8 dense + FP8 Engram) on **4 × NVIDIA RTX PRO 6000 Blackwell (96 GB × 4 = 384 GB VRAM, `sm_120`)** with **SGLang `0.5.23+`**.
 
-| 项目 | 配置 |
+> **Multi-Platform Architecture**: Core SM120/Engram patches ([`patches/`](patches/)) and verification/benchmark tooling ([`scripts/`](scripts/)) live at the repository root and are shared across all GPU clouds. Platform-specific setups are isolated under [`platforms/`](platforms/README.md) (AutoDL has been archived under [`platforms/autodl/`](platforms/autodl/README.md)).
+
+---
+
+## Highlights
+
+- **100% Standalone SM120 Patches**: Idempotent 3-hunk `flash_mla_sm120.py` patcher, `v41_indexer` `DenseBlocksBackend` fallback for `sm_120` (`INC-16`), `os.memfd_create` syscall-319 polyfill, and graceful `mlock` degradation—zero runtime dependency on the upstream reference submodule.
+- **Host-RAM Engram Offload**: Offloads ~189 GiB FP8 Engram tables to shared host RAM (`SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1`), with container cgroup `memory.max` awareness (`INC-14`) so 4×96 GB VRAM holds active weights and long KV cache comfortably.
+- **Fast DSpark Speculative Decoding**: Builds a lightweight 3-shard (`00044/45/46`, `7.4 GiB`) symlink directory for `--speculative-draft-model-path` so DSpark block-5 loads in seconds instead of re-scanning all 48 shards (`INC-15`).
+- **3-Protocol Unified API**: Exposes OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), and Anthropic Messages (`/v1/messages`, Claude Code compatible) on a single port with API-key authentication and native vision support.
+- **End-to-End Acceptance & Benchmark Suite**: Platform-agnostic scripts for SHA256 shard verification, 3-protocol + vision + `401` auth checks, and multi-concurrency (`C=1, 2, 4, 8`) throughput benchmarking.
+
+---
+
+## Model & Hardware Baseline
+
+| Component | Specification |
 |---|---|
-| **模型与版本** | `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e1088993b9b82de08f59de5be5a34e42170`（83 文件 / 48 分片 / 475.26 GiB） |
-| **目标硬件** | 4 × RTX PRO 6000 Blackwell（384 GB VRAM，`sm_120`，PCIe Gen 5）+ >= 88 vCPU / >= 440 GB RAM（实测 208 vCPU / 1 TiB RAM） |
-| **运行环境** | SGLang `0.5.23` + PyTorch `2.14.1+cu130` + `nvcc 13.0.88`（固化在 `/opt/dsv41-venv`，系统盘占比 ~35%，可直接保存 AutoDL 镜像） |
-| **API 协议** | 同端口 `6008` 原生支持 OpenAI Chat (`/v1/chat/completions`)、OpenAI Responses (`/v1/responses`)、Anthropic Messages (`/v1/messages`) + `API_KEY` 鉴权 |
-| **上游参考** | [`deepseek-v4.1-flash-4x-rtx-pro-6000/`](deepseek-v4.1-flash-4x-rtx-pro-6000/)（仅作参考 Git Submodule，运行时零依赖） |
+| **Model** | [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) |
+| **Pinned Revision** | `1bae0e1088993b9b82de08f59de5be5a34e42170` (83 files / 48 `.safetensors` shards / **475.26 GiB**) |
+| **Target GPUs** | `4 × NVIDIA RTX PRO 6000 Blackwell` (96 GB GDDR7 × 4 = 384 GB VRAM, compute capability **`sm_120`**, PCIe Gen 5) |
+| **Host RAM** | `>= 384–440 GiB` **actual container cgroup quota** (for ~189 GiB shared Host-RAM Engram + shard loading headroom) |
+| **Storage** | `>= 550–600 GB` available disk (local NVMe strongly recommended for fast cold load) |
+| **Inference Stack** | SGLang `0.5.23+` · PyTorch `2.14.1+cu130` · `nvcc 13.0.88` (pinned `13.0.*`) · `sgl-deep-gemm 0.2.3.post2` · `flashinfer 0.7.2` |
 
 ---
 
-## 文档导航
+## Supported Platforms
 
-全部架构说明、操作手册与实测踩坑台账均归档于 **[`docs/`](docs/README.md)** 目录：
+| Platform | Path | Status | Deployment Model |
+|---|---|---|---|
+| **Docker (Lium.io / RunPod / Generic)** | [`platforms/docker/`](platforms/docker/README.md) | **Active** | Pre-built GHCR image (`ghcr.io/hewenyu/deepseek-v4.1-flash-1017-pro-6000:latest`) on official `lmsysorg/sglang:v0.5.23-cu130` + `hf_xet` downloader + 3-protocol launcher |
+| **AutoDL** | [`platforms/autodl/`](platforms/autodl/README.md) | **Archived** (Verified) | No-Docker 2-stage deployment (`/opt/dsv41-venv` custom image + AutoFS shared disk + port `6008`) |
 
-- **[`docs/README.md`](docs/README.md)** — 文档总索引与阅读顺序
-- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — 硬件基线、三盘隔离与自定义镜像布局、Host-RAM Engram 与 `sm_120` 补丁设计
-- **[`docs/STAGE1-DOWNLOAD.md`](docs/STAGE1-DOWNLOAD.md)** — 阶段一 SOP（CPU 无卡机下载、监控与验收门禁）
-- **[`docs/STAGE2-DEPLOY.md`](docs/STAGE2-DEPLOY.md)** — 阶段二 SOP（4 卡 `/opt/dsv41-venv` 构建、保存镜像、SGLang 6008 起服与三协议/视觉/测速验收）
-- **[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)** — AutoDL 实测基准与标准化故障台账（`INC-01` ~ `INC-16`）
-
-> **AI 编程助手入口**：Codex / Antigravity 请直接阅读 [`AGENTS.md`](AGENTS.md)；Claude Code 请阅读 [`CLAUDE.md`](CLAUDE.md)。
+See [`platforms/README.md`](platforms/README.md) for the platform matrix and directory conventions when adding provider-specific automation.
 
 ---
 
-## 核心代码与脚本目录
+## Repository Structure
 
-### 运行时补丁（[`patches/`](patches/)）
-- [`patches/patch_flash_mla_sm120.py`](patches/patch_flash_mla_sm120.py) — 适配 SGLang `0.5.23+` 的精准三处 `flash_mla_sm120.py` SM120 补丁
-- [`patches/adapter/sitecustomize.py`](patches/adapter/sitecustomize.py) — 启动注入：Conda Python 3.12 `os.memfd_create` syscall 319 polyfill + 解耦版 `DSV41_SM120_PATCH=1`
-- [`patches/adapter/row_store.cpp`](patches/adapter/row_store.cpp) — 支持 `DSV41_ALLOW_UNLOCKED_RAM=1` `mlock` 柔性降级的 C++ Engram 行存储
-- [`patches/adapter/engram_backend.py`](patches/adapter/engram_backend.py) — 自动查找 venv `libcudart.so` 的 Engram 后端封装
+```text
+.
+├── README.md                              # Project overview (this file)
+├── AGENTS.md                              # Canonical operating contract for AI coding agents
+├── CLAUDE.md                              # Claude Code entrypoint (points to AGENTS.md)
+├── LICENSE / NOTICE                       # MIT License & upstream attribution notice
+├── .github/workflows/docker-publish.yml   # GitHub Actions CI: builds & pushes GHCR image
+├── patches/                               # [Shared] SM120 / SGLang 0.5.23+ / Engram runtime patches
+│   ├── patch_flash_mla_sm120.py           #   Surgical 3-hunk SM120 sparse MLA prefill patcher
+│   └── adapter/
+│       ├── sitecustomize.py               #   os.memfd_create polyfill + SM120 PagedIndexer & v41_indexer patches
+│       ├── row_store.cpp                  #   C++ Engram row store with graceful mlock fallback
+│       └── engram_backend.py              #   Python ctypes bridge with venv libcudart.so discovery
+├── scripts/                               # [Shared] Platform-agnostic verification & utility scripts
+│   ├── verify_model.sh                    #   Shard count, size, and optional full SHA256 check
+│   ├── verify_api.sh                      #   Auth (401), 3-protocol API, native vision & tok/s gate
+│   ├── benchmark.sh                       #   Multi-concurrency streaming benchmark (C=1, 2, 4, 8)
+│   └── start_cf_tunnel.sh                 #   Optional Cloudflare Tunnel HTTPS exposure helper
+├── platforms/                             # [Per-Platform] Isolated deployment solutions
+│   ├── README.md                          #   Platform matrix & extension guide
+│   ├── docker/                            #   [Active] Official SGLang cu130 overlay Dockerfile + launcher (GHCR)
+│   │   ├── Dockerfile
+│   │   ├── README.md
+│   │   └── scripts/                       #   entrypoint.sh, download_model.sh (hf_xet/aria2), start_server.sh
+│   └── autodl/                            #   [Archived] AutoDL no-Docker scripts, SOPs & INC-01~16 ledger
+│       ├── README.md
+│       ├── scripts/
+│       └── docs/
+└── deepseek-v4.1-flash-4x-rtx-pro-6000/   # Upstream reference git submodule (unused at runtime)
+```
 
-### 部署脚本（[`autodl-scripts/`](autodl-scripts/)）
-- [`00_download_model.sh`](autodl-scripts/00_download_model.sh) — 阶段一断点续传下载（HF 标准 LFS + `network_turbo` + `aria2c -j 1 -x 8 -s 8`）
-- [`00_verify_model.sh`](autodl-scripts/00_verify_model.sh) — 阶段一完整性与磁盘验收（支持 `VERIFY_HASH=1` 全量 SHA256）
-- [`01_setup_venv.sh`](autodl-scripts/01_setup_venv.sh) — 阶段二体检、`/opt/dsv41-venv` 构建、`cu13` 环境固化与无 Docker 版 `sm_120` 补丁安装
-- [`02_start_server.sh`](autodl-scripts/02_start_server.sh) — 阶段二 TP4/EP4 起服（端口 `6008`、三协议 + `API_KEY`、主机 RAM Engram + 跨 NUMA PCIe NCCL 配置）
-- [`03_verify_api.sh`](autodl-scripts/03_verify_api.sh) — 阶段二鉴权 `401`、`/v1/models`、三协议文本、视觉多模态、单并发 tok/s 与硬件体检
-- [`04_start_cf_tunnel.sh`](autodl-scripts/04_start_cf_tunnel.sh) — 可选 Cloudflare Tunnel 暴露脚本（使用 AutoDL 自定义服务时无需运行）
+---
+
+## Quick Verification Commands (Platform-Agnostic)
+
+Once your model is downloaded and SGLang is serving on any platform:
+
+```bash
+# 1. Verify downloaded weights (set VERIFY_HASH=1 for full SHA256/Git-blob verification)
+MODEL_DIR=/path/to/DeepSeek-V4.1-Flash-1017 VERIFY_HASH=0 bash scripts/verify_model.sh
+
+# 2. Run 3-protocol API, vision, auth (401), and single-stream speed acceptance gate
+BASE_URL=http://127.0.0.1:8000 API_KEY="your-api-key" bash scripts/verify_api.sh
+
+# 3. Run multi-concurrency benchmark (C=1, 2, 4, 8)
+BASE_URL=http://127.0.0.1:8000 API_KEY="your-api-key" CONCURRENCIES="1 2 4 8" bash scripts/benchmark.sh
+
+# 4. (Optional) Expose a local server over HTTPS via Cloudflare Tunnel
+LOCAL_URL=http://127.0.0.1:8000 bash scripts/start_cf_tunnel.sh
+```
+
+---
+
+## Troubleshooting & Empirical Lessons
+
+All 16 verified production incidents (`INC-01` through `INC-16`, including CUDA `13.0.*` `nvcc` pinning, FlashInfer `cu13/lib64` symlinks, container cgroup `memory.max` vs `/proc/meminfo`, 3-shard DSpark draft loading, and `sm_120` `v41_indexer` `DenseBlocksBackend` fallback) are documented in [`platforms/autodl/docs/TROUBLESHOOTING.md`](platforms/autodl/docs/TROUBLESHOOTING.md) and summarized in [`AGENTS.md`](AGENTS.md).
+
+---
+
+## AI Coding Agents
+
+AI agents working in this repository (Codex, Claude Code, Antigravity, etc.) should read [`AGENTS.md`](AGENTS.md) first (see also [`CLAUDE.md`](CLAUDE.md)).
+
+---
+
+## Acknowledgements
+
+- Model weights: [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
+- Inference engine: [SGLang](https://github.com/sgl-project/sglang)
+- Upstream SM120 / RTX PRO 6000 reference: [`sybil-solutions/deepseek-v4.1-flash-4x-rtx-pro-6000`](https://github.com/sybil-solutions/deepseek-v4.1-flash-4x-rtx-pro-6000) (included as a read-only reference submodule)
