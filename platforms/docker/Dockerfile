@@ -2,11 +2,12 @@
 # Thin Production Overlay on Official lmsysorg/sglang (CUDA 13.0 / SM120)
 # for DeepSeek-V4.1-Flash-1017 on 4x NVIDIA RTX PRO 6000 Blackwell
 #
-# Why FROM lmsysorg/sglang:v0.5.23-cu130?
-#   - Pre-matched PyTorch + CUDA 13.0 nvcc/headers + FlashInfer + DeepGEMM
-#   - Only adds a tiny (~20 MB) overlay layer with our standalone SM120/Engram
-#     patches, 3-shard DSpark launcher, hf-xet downloader, and verify suite
-#   - Many GPU cloud hosts (RunPod / Lium) already cache base sglang layers
+# Ready out-of-the-box for Lium.io, RunPod, Vast.ai, and standard Docker:
+#   - Official lmsysorg/sglang:v0.5.23-cu130 (matched PyTorch, CUDA 13.0 nvcc,
+#     FlashInfer, DeepGEMM, huggingface-hub, hf-xet)
+#   - Standalone SM120/Engram patches & compiled librow_store.so
+#   - Built-in openssh-server (Port 22) + persistent pod mode (CMD ["pod"])
+#     for Lium.io / RunPod templates, plus direct `serve` / `download` / `verify`
 #
 # Build from repository root:
 #   docker build -f platforms/docker/Dockerfile -t dsv41-pro6000:latest .
@@ -17,7 +18,7 @@ FROM ${SGLANG_IMAGE}
 ARG ADAPTER_DIR=/opt/dsv41-adapter
 
 LABEL org.opencontainers.image.title="deepseek-v4.1-flash-1017-pro-6000" \
-      org.opencontainers.image.description="Official SGLang cu130 + standalone SM120/Engram patches & 3-protocol launcher for DeepSeek-V4.1-Flash-1017 on 4x RTX PRO 6000 Blackwell" \
+      org.opencontainers.image.description="Official SGLang cu130 + standalone SM120/Engram patches, SSH pod support & 3-protocol launcher for DeepSeek-V4.1-Flash-1017 on 4x RTX PRO 6000 Blackwell" \
       org.opencontainers.image.source="https://github.com/hewenyu/deepseek-v4.1-flash-1017-pro-6000" \
       org.opencontainers.image.licenses="MIT"
 
@@ -31,11 +32,18 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1 \
     HF_XET_HIGH_PERFORMANCE=1
 
-# 1. Add lightweight downloader/ops utilities (base image already ships hf-xet & huggingface_hub)
+# 1. Add lightweight downloader/ops utilities + openssh-server for Lium.io / RunPod SSH pods
 RUN apt-get update -qq && \
-    apt-get install -y -qq --no-install-recommends aria2 tmux && \
+    apt-get install -y -qq --no-install-recommends aria2 tmux openssh-server && \
     apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /var/run/sshd /root/.ssh && \
+    chmod 700 /root/.ssh && \
+    sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && \
+    sed -i 's/^#*PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config && \
+    sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config && \
+    grep -q '^PermitRootLogin ' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config && \
+    grep -q '^PubkeyAuthentication ' /etc/ssh/sshd_config || echo 'PubkeyAuthentication yes' >> /etc/ssh/sshd_config
 
 # 2. Copy standalone SM120 patches, shared verification scripts, and Docker entrypoint
 WORKDIR /opt/dsv41
@@ -54,10 +62,21 @@ RUN chmod +x /opt/dsv41/scripts/*.sh /opt/dsv41/docker/*.sh && \
           /opt/dsv41/patches/adapter/sitecustomize.py \
           "${ADAPTER_DIR}/" && \
     g++ -O2 -Wall -Wextra -Werror -std=c++17 -shared -fPIC -pthread \
-      "${ADAPTER_DIR}/row_store.cpp" -o "${ADAPTER_DIR}/librow_store.so"
+      "${ADAPTER_DIR}/row_store.cpp" -o "${ADAPTER_DIR}/librow_store.so" && \
+    cat <<'EOF' > /etc/profile.d/dsv41.sh
+export ADAPTER_DIR=/opt/dsv41-adapter
+export PYTHONPATH="/opt/dsv41-adapter${PYTHONPATH:+:${PYTHONPATH}}"
+export TORCH_CUDA_ARCH_LIST=12.0
+export DSV41_SM120_PATCH=1
+export DSV41_ALLOW_UNLOCKED_RAM=1
+export SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1
+export HF_XET_HIGH_PERFORMANCE=1
+EOF
+    chmod 644 /etc/profile.d/dsv41.sh
 
-# 4. Build-time CPU-safe verification (nvcc, SM120 patches, sitecustomize, hf_xet)
+# 4. Build-time CPU-safe verification (nvcc, sshd, SM120 patches, sitecustomize, hf_xet)
 RUN nvcc --version && \
+    command -v sshd && \
     test -f "${ADAPTER_DIR}/librow_store.so" && \
     python3 - <<'PYEOF'
 import importlib.metadata, importlib.util, os, pathlib, sys
@@ -82,7 +101,7 @@ print(f"[BUILD VERIFY PASS] hf_xet={importlib.metadata.version('hf-xet')} sglang
 PYEOF
 
 WORKDIR /workspace
-EXPOSE 8000
+EXPOSE 22 8000
 
 ENTRYPOINT ["/opt/dsv41/docker/entrypoint.sh"]
-CMD ["serve"]
+CMD ["pod"]

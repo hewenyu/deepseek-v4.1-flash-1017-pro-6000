@@ -22,7 +22,37 @@ Built as a **thin (~20 MB) overlay** on top of the official **`lmsysorg/sglang:v
 
 ## Quick Start
 
-### 1. Download Weights (Fast `hf_xet` Mode)
+### Option A: Lium.io / RunPod Custom Template (SSH Pod Mode — Default)
+
+Create a custom template pointing to:
+- **Docker Image**: `ghcr.io/hewenyu/deepseek-v4.1-flash-1017-pro-6000:latest`
+- **Internal Ports**: `22, 8000`
+- **Volume Path**: `/workspace` (or `/root`)
+- **Container Start Command**: leave empty (default `pod` starts `sshd` on port 22 and stays alive!)
+- **Environment Variables (optional)**: `HF_TOKEN=hf_...`, `API_KEY=sk-...`
+
+Then SSH into the pod and run inside `tmux`:
+
+```bash
+# 1. Download 475.26 GiB weights via hf_xet (saturates 2.5-10 Gbps links)
+tmux new -s dl 'HF_TOKEN="hf_your_read_token" /opt/dsv41/docker/download_model.sh'
+
+# 2. Launch 4-GPU TP4/EP4 3-protocol SGLang server on :8000
+tmux new -s srv 'API_KEY="sk-your-strong-secret-key" /opt/dsv41/docker/start_server.sh'
+
+# 3. Run 3-protocol + vision + 401 auth + tok/s acceptance gate
+API_KEY="sk-your-strong-secret-key" /opt/dsv41/scripts/verify_api.sh
+
+# 4. Run multi-concurrency benchmark (C=1, 2, 4, 8)
+API_KEY="sk-your-strong-secret-key" /opt/dsv41/scripts/benchmark.sh
+
+# 5. (Optional) Expose HTTPS via Cloudflare Tunnel
+tmux new -s cf 'LOCAL_URL=http://127.0.0.1:8000 /opt/dsv41/scripts/start_cf_tunnel.sh'
+```
+
+### Option B: Direct `docker run` (Bare-Metal / Generic Docker)
+
+#### 1. Download Weights (Fast `hf_xet` Mode)
 
 ```bash
 docker run --rm \
@@ -34,7 +64,7 @@ docker run --rm \
 
 > **Tip**: On RunPod, run this step on a cheap CPU/single-GPU Pod attached to a 600 GB Network Volume, then attach the same volume to your 4× RTX PRO 6000 Pod for instant startup.
 
-### 2. Launch 3-Protocol Server (OpenAI Chat + Responses + Anthropic Messages)
+#### 2. Launch 3-Protocol Server (OpenAI Chat + Responses + Anthropic Messages)
 
 ```bash
 docker run -d --name dsv41 \
