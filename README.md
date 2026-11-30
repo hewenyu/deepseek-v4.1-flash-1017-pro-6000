@@ -20,7 +20,7 @@
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — 硬件基线、三盘隔离与自定义镜像布局、Host-RAM Engram 与 `sm_120` 补丁设计
 - **[`docs/STAGE1-DOWNLOAD.md`](docs/STAGE1-DOWNLOAD.md)** — 阶段一 SOP（CPU 无卡机下载、监控与验收门禁）
 - **[`docs/STAGE2-DEPLOY.md`](docs/STAGE2-DEPLOY.md)** — 阶段二 SOP（4 卡 `/opt/dsv41-venv` 构建、保存镜像、SGLang 6008 起服与三协议/视觉/测速验收）
-- **[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)** — AutoDL 实测基准与标准化故障台账（`INC-01` ~ `INC-14`）
+- **[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)** — AutoDL 实测基准与标准化故障台账（`INC-01` ~ `INC-16`）
 
 > **AI 编程助手入口**：Codex / Antigravity 请直接阅读 [`AGENTS.md`](AGENTS.md)；Claude Code 请阅读 [`CLAUDE.md`](CLAUDE.md)。
 

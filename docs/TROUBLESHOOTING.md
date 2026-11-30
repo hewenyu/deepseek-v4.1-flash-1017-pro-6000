@@ -163,3 +163,26 @@ Four incompatibilities between upstream [`deepseek-v4.1-flash-4x-rtx-pro-6000`](
   2. Before launching SGLang, if stale shard Page Cache pushes `memory.current > 40%` of the real cgroup limit, release stale caches via `os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)`.
   3. Never blindly pre-warm `47/48` (`189 GiB`) *before* shards `01..46` finish on a 440 GiB container. Use the **cgroup-aware sliding-window pre-warmer** in `02_start_server.sh` that keeps `memory.current < limit - 75 GiB`, drops completed shards via `POSIX_FADV_DONTNEED`, and warms `47/48` only after `01..46` are evicted.
 - **Verification**: Calling `POSIX_FADV_DONTNEED` on shards `15..48` dropped `cgroup memory.current` from `389 GiB` -> `210 GiB`; shard loading immediately jumped from 1 shard / 11 min to **3–4 seconds per shard** (`3/48 -> 8/48` in 18s), and sliding-window pre-warming sustained `92–172 MiB/s` while keeping cgroup usage steady at ~`220–360 / 440 GiB`.
+
+---
+
+### INC-15: DSpark Draft Loader Re-Scans All 48 Shards (22+ Min on AutoFS) Despite Only Using `mtp.*` in 3 Shards
+- **Symptom**: After the main 40-layer model finishes (`Load weight end`), SGLang initializes `DeepseekV4ForCausalLMDSpark` and runs a second `Multi-thread loading shards: 0/48` pass. On `AutoFS`, `safetensors.safe_open().get_tensor(k)` touches the first 4 KB page of all `~2,326` tensors per shard sequentially, stalling each cold shard for up to ~11 minutes even though `DeepseekV4ForCausalLMDSpark._remap_dspark_weight_name()` immediately discards every non-`mtp.*` tensor (`if not name.startswith("mtp."): return None`).
+- **Root Cause**: Without `--speculative-draft-model-path`, SGLang passes the entire 48-shard main checkpoint directory (`475.26 GiB`) to the draft model's `buffered_multi_thread_safetensors_weights_iterator`. In reality, all `mtp.*` weights live exclusively inside **3 small shards** (`model-00044`, `model-00045`, `model-00046`, total `~7.4 GiB`).
+- **Resolution** (automated in `02_start_server.sh`):
+  - Before launching SGLang, `prepare_dspark_draft_dir()` builds a lightweight symlink directory `/root/autodl-tmp/dspark-draft` containing symlinks to metadata files (`config.json`, `tokenizer*`, `*.py`) + ONLY the `mtp.*` shards (`00044/45/46`) + a filtered `model.safetensors.index.json`, and passes `--speculative-draft-model-path /root/autodl-tmp/dspark-draft`.
+- **Verification**: Cuts DSpark draft loading from 48 shards (~22 min on AutoFS) down to **3 shards (`7.4 GiB`, seconds)**.
+
+---
+
+### INC-16: SGLang `0.5.23` `v41_indexer.make_candidate_indexer` Crashes on SM120 (`DEEPGEMM_PAGED_SPARSE_MQA_LOGITS = False`)
+- **Symptom**: Immediately after both main and DSpark weights finish loading, during `init_all_attention_backends` -> `create_deepseek_v4_attn_backend` -> `v41_indexer.make_candidate_indexer`:
+  ```text
+  RuntimeError: the candidate indexer needs DeepGEMM's paged sparse MQA logits
+  (sgl-deep-gemm >= 0.2.0 with SGLANG_ENABLE_JIT_DEEPGEMM on)
+  ```
+- **Root Cause**:
+  1. `sgl-deep-gemm==0.2.3.post2` ships SM120 dense FP4 MQA kernels (`sm120_fp4_mqa_logits.cuh`, `sm120_fp4_paged_mqa_logits.cuh`), but `sm100_sparse_mqa_logits.cuh` (`fp8_fp4_paged_sparse_mqa_logits`) is **SM100/B200-only**. Therefore `deep_gemm_wrapper/configurer.py` sets `DEEPGEMM_BLACKWELL = get_platform().is_sm100` -> `DEEPGEMM_PAGED_SPARSE_MQA_LOGITS = False` on `sm_120`.
+  2. However, `v41_indexer/__init__.py` gates `DenseBlocksBackend` on `if not is_sm100_or_newer()` (which returns `True` on `sm_120` because capability `12 >= 10`), falling straight into the `if not DEEPGEMM_PAGED_SPARSE_MQA_LOGITS: raise RuntimeError(...)` check instead of returning `(dense_blocks, dense_blocks)`.
+- **Resolution**: Patch `sglang.srt.layers.attention.dsv4.v41_indexer.make_candidate_indexer` inside [`patches/adapter/sitecustomize.py`](../patches/adapter/sitecustomize.py) (under `DSV41_SM120_PATCH=1`) so that when `get_platform().is_sm120 and not DEEPGEMM_PAGED_SPARSE_MQA_LOGITS`, it returns `(dense_blocks, dense_blocks)` (keeping native SM120 DeepGEMM prefill `sm120_fp4_mqa_logits.cuh` enabled via `use_deep_gemm_prefill=True`).
+- **Verification**: Standalone smoke check confirms `make_candidate_indexer` returns `(DenseBlocksBackend, DenseBlocksBackend)` with `use_dg_prefill=True` on RTX PRO 6000 (`sm_120`).

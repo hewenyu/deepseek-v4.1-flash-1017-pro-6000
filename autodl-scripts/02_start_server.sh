@@ -56,7 +56,7 @@ CHUNKED_PREFILL_SIZE="${CHUNKED_PREFILL_SIZE:-2048}"
 CONTEXT_LENGTH="${CONTEXT_LENGTH:-409600}"
 MAX_RUNNING_REQUESTS="${MAX_RUNNING_REQUESTS:-8}"
 MAX_TOTAL_TOKENS="${MAX_TOTAL_TOKENS:-}" # 可选，例如 4200000
-STARTUP_TIMEOUT_SEC="${STARTUP_TIMEOUT_SEC:-5400}"
+STARTUP_TIMEOUT_SEC="${STARTUP_TIMEOUT_SEC:-7200}"
 NCCL_HANG_TIMEOUT_SEC="${NCCL_HANG_TIMEOUT_SEC:-600}"
 PREWARM_ENGRAM="${PREWARM_ENGRAM:-1}"
 
@@ -171,6 +171,50 @@ has_flag() {
   grep -q -- "$1" <<< "${HELP_TEXT}"
 }
 
+# INC-15: 为 DSpark 投机头生成仅包含 mtp.* 分片 (model-00044/45/46, ~7.4 GiB) 的轻软链目录，
+# 避免 SGLang 加载 DSpark 时把全部 48 个分片 (475 GiB) 重新扫描一遍。
+DSPARK_DRAFT_DIR="${DSPARK_DRAFT_DIR:-/root/autodl-tmp/dspark-draft}"
+prepare_dspark_draft_dir() {
+  "${VENV_DIR}/bin/python" - "${MODEL_DIR}" "${DSPARK_DRAFT_DIR}" <<'PYEOF'
+import json, os, pathlib, sys
+
+src = pathlib.Path(sys.argv[1])
+dst = pathlib.Path(sys.argv[2])
+dst.mkdir(parents=True, exist_ok=True)
+
+idx_path = src / "model.safetensors.index.json"
+idx = json.loads(idx_path.read_text(encoding="utf-8"))
+wmap = idx.get("weight_map", {})
+mtp_map = {k: v for k, v in wmap.items() if k.startswith("mtp.")}
+mtp_shards = sorted(set(mtp_map.values()))
+if not mtp_shards:
+    sys.exit(0)
+
+# 清理旧软链
+for item in dst.iterdir():
+    if item.is_symlink() or item.is_file():
+        item.unlink()
+
+# 软链所有非权重元数据文件 + 仅 mtp.* 涉及的分片
+for item in src.iterdir():
+    name = item.name
+    if name == "model.safetensors.index.json":
+        continue
+    if name.endswith(".safetensors") and name not in mtp_shards:
+        continue
+    os.symlink(item, dst / name)
+
+filtered_idx = {
+    "metadata": idx.get("metadata", {}),
+    "weight_map": mtp_map,
+}
+(dst / "model.safetensors.index.json").write_text(
+    json.dumps(filtered_idx, indent=2), encoding="utf-8"
+)
+print(f"[DSPARK] 已构建轻量 DSpark 软链目录 {dst}（仅 {len(mtp_shards)} 个分片: {mtp_shards}，{len(mtp_map)} 个 mtp 权重）")
+PYEOF
+}
+
 # 构建基础 SGLang 启动参数（严格保留 SM120 / 视觉 / DSpark，不启用任何 sm_100 B200 算子）
 build_base_args() {
   local -n _arr=$1
@@ -194,6 +238,10 @@ build_base_args() {
     --host "${HOST}"
     --port "${PORT}"
   )
+
+  if [ -f "${DSPARK_DRAFT_DIR}/model.safetensors.index.json" ] && has_flag "--speculative-draft-model-path"; then
+    _arr+=(--speculative-draft-model-path "${DSPARK_DRAFT_DIR}")
+  fi
 
   if has_flag "--cuda-graph-max-bs-decode"; then
     _arr+=(--cuda-graph-max-bs-decode "${MAX_RUNNING_REQUESTS}")
@@ -253,6 +301,7 @@ detect_engram_mode() {
 
 ENGRAM_MODE=$(detect_engram_mode)
 echo "选定 Engram 主机 RAM 卸载模式: ${ENGRAM_MODE}"
+prepare_dspark_draft_dir
 
 SERVER_PID=""
 WARMER_PID=""
@@ -357,32 +406,63 @@ for _ in range(180):
 dropped = set()
 total = len(files)
 for idx, path in enumerate(files, start=1):
+    open_set = sglang_open_shards()
+    # 跳过 SGLang 已经读完的旧分片，避免浪费 AutoFS 带宽
+    if open_set and idx < total - 1 and idx < min(open_set):
+        continue
     # 保证容器内存不逼近 cgroup 上限，避免 direct-reclaim 抖动
     while current_mem_gib() > high_water_gib:
         open_set = sglang_open_shards()
         if not open_set:
             break
-        min_open = min(open_set)
-        evicted = False
-        for old_idx in range(1, min_open):
+        evict_upto = max(min(open_set), idx - 2)
+        for old_idx in range(1, min(evict_upto, total - 1)):
             if old_idx not in dropped and old_idx not in open_set:
                 drop_shard(files[old_idx - 1])
                 dropped.add(old_idx)
-                evicted = True
-        if evicted and current_mem_gib() <= high_water_gib:
+        if current_mem_gib() <= high_water_gib:
             break
         time.sleep(5)
-    # 预热最后两个 94 GiB Engram 分片前，先回收前 46 个已完成分片的 Page Cache
-    if idx >= total - 1:
+    # 预热最后两个 94 GiB Engram 分片前，等 47/48 被打开后统一释放前 46 片缓存（哪怕残留 1~2 片 mmap 也一并 DONTNEED 干净页面）
+    if idx == total - 1:
         while True:
             open_set = sglang_open_shards()
+            if (total - 1) in open_set or total in open_set or (open_set and max(open_set) >= total - 1):
+                for old_idx in range(1, total - 1):
+                    drop_shard(files[old_idx - 1])
+                    dropped.add(old_idx)
+                break
             for old_idx in range(1, total - 1):
                 if old_idx not in open_set and old_idx not in dropped:
                     drop_shard(files[old_idx - 1])
                     dropped.add(old_idx)
-            if current_mem_gib() < max(eff_limit_gib - 115.0, 260.0) or (open_set and min(open_set) >= total - 1):
-                break
             time.sleep(5)
+        # 8 路并发同时预热 47 + 48 两块 Engram 分片
+        def _warm_pair(pair):
+            def _slice(p, s, e):
+                fd = os.open(p, os.O_RDONLY)
+                try:
+                    pos = s
+                    while pos < e:
+                        b = os.pread(fd, min(16*1024*1024, e - pos), pos)
+                        if not b:
+                            break
+                        pos += len(b)
+                finally:
+                    os.close(fd)
+            t0 = time.monotonic()
+            with concurrent.futures.ThreadPoolExecutor(8) as ex:
+                futs = []
+                for p in pair:
+                    sz = os.path.getsize(p)
+                    step = sz // 4
+                    for i in range(4):
+                        futs.append(ex.submit(_slice, p, i * step, sz if i == 3 else (i + 1) * step))
+                for fut in futs:
+                    fut.result()
+            print(f"[WARMED] Engram 47+48 (189 GiB) in {time.monotonic()-t0:.1f}s | mem={current_mem_gib():.1f}/{eff_limit_gib:.1f} GiB", flush=True)
+        _warm_pair(files[total - 2 :])
+        break
     warm_file(path)
 
 print("[ALL WARMED] Sliding-window prewarm complete.", flush=True)

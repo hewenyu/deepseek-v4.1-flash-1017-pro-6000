@@ -68,11 +68,53 @@ class DSV41Loader(importlib.abc.Loader):
 
                 cls.__post_init__ = post_init
                 cls._dsv41_sm120_patched = True
+        elif module.__name__ == "sglang.srt.layers.attention.dsv4.v41_indexer":
+            orig_make = getattr(module, "make_candidate_indexer", None)
+            if orig_make is not None and not getattr(orig_make, "_dsv41_sm120_patched", False):
+                def _make_candidate_indexer_sm120(
+                    *,
+                    token_to_kv_pool,
+                    req_to_token,
+                    page_size,
+                    candidate_topk_blocks,
+                    candidate_block_size,
+                ):
+                    from sglang.srt.layers.deep_gemm_wrapper.configurer import (
+                        DEEPGEMM_PAGED_SPARSE_MQA_LOGITS,
+                    )
+                    from sglang.srt.runtime_context import get_platform
+
+                    if get_platform().is_sm120 and not DEEPGEMM_PAGED_SPARSE_MQA_LOGITS:
+                        from sglang.srt.layers.attention.dsv4.v41_indexer.dense_blocks import (
+                            DenseBlocksBackend,
+                        )
+
+                        dense_blocks = DenseBlocksBackend(
+                            token_to_kv_pool=token_to_kv_pool,
+                            req_to_token=req_to_token,
+                            candidate_topk_blocks=candidate_topk_blocks,
+                            candidate_block_size=candidate_block_size,
+                            use_deep_gemm_prefill=module._use_deep_gemm_prefill(),
+                        )
+                        return dense_blocks, dense_blocks
+                    return orig_make(
+                        token_to_kv_pool=token_to_kv_pool,
+                        req_to_token=req_to_token,
+                        page_size=page_size,
+                        candidate_topk_blocks=candidate_topk_blocks,
+                        candidate_block_size=candidate_block_size,
+                    )
+
+                _make_candidate_indexer_sm120._dsv41_sm120_patched = True
+                module.make_candidate_indexer = _make_candidate_indexer_sm120
 
 
 class DSV41Finder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        targets = {"sglang.srt.layers.attention.dsv4.metadata"}
+        targets = {
+            "sglang.srt.layers.attention.dsv4.metadata",
+            "sglang.srt.layers.attention.dsv4.v41_indexer",
+        }
         if os.environ.get("DSV41_USE_SYBIL_ENGRAM") == "1" and os.environ.get("DSV41_SOURCE"):
             targets.add("sglang.srt.layers.engram")
         if fullname not in targets:
