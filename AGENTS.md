@@ -32,8 +32,12 @@ This file is the canonical operating specification for AI coding agents (Codex, 
 
 | Path | Role |
 |---|---|
-| [`README.md`](README.md) | Human-readable overview, architecture, and quickstart |
+| [`README.md`](README.md) | Concise repository landing page & doc/script index |
 | [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) | Agent operating rules & invariants (this file) |
+| [`docs/README.md`](docs/README.md) | Documentation directory index & reading order |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Hardware contract, 3-disk isolation, 440 GB RAM Engram & `sm_120` patch design |
+| [`docs/STAGE1-DOWNLOAD.md`](docs/STAGE1-DOWNLOAD.md) | Stage 1 SOP: CPU download, monitoring & acceptance gate |
+| [`docs/STAGE2-DEPLOY.md`](docs/STAGE2-DEPLOY.md) | Stage 2 SOP: 4×RTX PRO 6000 venv build, serving & API/vision/speed verification |
 | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | Verified failure modes, empirical speed benchmarks, and root-cause fixes |
 | [`deepseek-v4.1-flash-4x-rtx-pro-6000/`](deepseek-v4.1-flash-4x-rtx-pro-6000/) | Upstream reference submodule (`sybil-solutions/deepseek-v4.1-flash-4x-rtx-pro-6000`) |
 | [`autodl-scripts/00_download_model.sh`](autodl-scripts/00_download_model.sh) | Stage 1 resumable download (`HF LFS + network_turbo + aria2c -j 1 -x 8 -s 8`) |
