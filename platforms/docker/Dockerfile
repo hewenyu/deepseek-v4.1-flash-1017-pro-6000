@@ -63,15 +63,15 @@ RUN chmod +x /opt/dsv41/scripts/*.sh /opt/dsv41/docker/*.sh && \
           "${ADAPTER_DIR}/" && \
     g++ -O2 -Wall -Wextra -Werror -std=c++17 -shared -fPIC -pthread \
       "${ADAPTER_DIR}/row_store.cpp" -o "${ADAPTER_DIR}/librow_store.so" && \
-    cat <<'EOF' > /etc/profile.d/dsv41.sh
-export ADAPTER_DIR=/opt/dsv41-adapter
-export PYTHONPATH="/opt/dsv41-adapter${PYTHONPATH:+:${PYTHONPATH}}"
-export TORCH_CUDA_ARCH_LIST=12.0
-export DSV41_SM120_PATCH=1
-export DSV41_ALLOW_UNLOCKED_RAM=1
-export SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1
-export HF_XET_HIGH_PERFORMANCE=1
-EOF
+    printf '%s\n' \
+      'export ADAPTER_DIR=/opt/dsv41-adapter' \
+      'export PYTHONPATH="/opt/dsv41-adapter${PYTHONPATH:+:${PYTHONPATH}}"' \
+      'export TORCH_CUDA_ARCH_LIST=12.0' \
+      'export DSV41_SM120_PATCH=1' \
+      'export DSV41_ALLOW_UNLOCKED_RAM=1' \
+      'export SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1' \
+      'export HF_XET_HIGH_PERFORMANCE=1' \
+      > /etc/profile.d/dsv41.sh && \
     chmod 644 /etc/profile.d/dsv41.sh
 
 # 4. Build-time CPU-safe verification (nvcc, sshd, SM120 patches, sitecustomize, hf_xet)
