@@ -95,7 +95,7 @@ jobs:
           echo "Tags:"
           printf '  - %s\n' "${TAGS[@]}"
 
-      - name: Build Docker image (thin overlay on official SGLang)
+      - name: Build Docker image (single-layer flattened official SGLang)
         run: |
           TAG_ARGS=()
           while IFS= read -r t; do
@@ -108,6 +108,20 @@ jobs:
             "${TAG_ARGS[@]}" \
             .
           df -h
+
+      - name: Verify flattened layer count and runtime environment
+        run: |
+          IMG="${{ steps.meta.outputs.primary_tag }}"
+          LAYERS=$(docker image inspect --format '{{len .RootFS.Layers}}' "${IMG}")
+          echo "Image ${IMG} layer count: ${LAYERS}"
+          test "${LAYERS}" -le 3
+          docker run --rm --entrypoint /bin/bash "${IMG}" -c '
+            set -euo pipefail
+            which python3 nvcc hf aria2c tmux sshd
+            nvcc --version | grep -q "release 13.0"
+            python3 -c "import os, sys, hf_xet; fd=os.memfd_create(\"t\",0); os.close(fd); assert any(type(f).__name__==\"DSV41Finder\" for f in sys.meta_path)"
+            echo "[SQUASHED IMAGE VERIFY PASS]"
+          '
 
       - name: Push Docker image tags to GHCR
         run: |

@@ -18,6 +18,10 @@
 # ==============================================================================
 set -euo pipefail
 
+# Ensure SGLang venv & CUDA paths are active even under non-login SSH (e.g. `lium exec`)
+[ -f /etc/profile.d/dsv41_runtime.sh ] && source /etc/profile.d/dsv41_runtime.sh
+export PATH="/opt/sglang/bin:/usr/local/cuda/bin:${PATH}"
+
 REPO="${REPO:-deepseek-ai/DeepSeek-V4.1-Flash-1017}"
 REVISION="${REVISION:-1bae0e1088993b9b82de08f59de5be5a34e42170}"
 MODEL_DIR="${MODEL_DIR:-/workspace/models/DeepSeek-V4.1-Flash-1017}"
