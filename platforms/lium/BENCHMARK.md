@@ -61,14 +61,38 @@ Unique random telemetry logs (zero prefix-cache reuse, `cached_tokens=0`) with a
 
 ---
 
-### Dimension 2 — RadixAttention Prefix Cache Speedup (`52.7K` Shared System Prompt)
+### Dimension 2 — RadixAttention Prefix Cache Hit Rate & KV Pool Capacity
 
-| Pass | Prompt Tokens | TTFT (s) | Effective Prefill Speed | Decode Speed | Speedup |
+- **KV Cache Pool Capacity (`fp8_e4m3`)**: `max_total_num_tokens = 2,739,712` (~**2.74M tokens** across 4 GPUs at `--mem-fraction-static 0.85`).
+- **Page Alignment**: RadixAttention caches on **256-token page boundaries** (`40,704 = 159 × 256`, `40,960 = 160 × 256`, `52,480 = 205 × 256`).
+
+#### 2A. 52.7K Shared System Prompt (Cold Miss vs Warm Hit)
+
+| Pass | Prompt Tokens | Server `#cached-token` | Real Cache Hit Rate | KV Pool Usage (`full` / `swa`) | TTFT (s) | Effective Prefill Speed | Speedup |
+|---|---:|---:|---:|:---:|---:|---:|---:|
+| **Cold (Miss)** | `52,717` | `0` | `0.00%` | `2% / 2%` | `4.199 s` | `12,555.4 tok/s` | `1.00×` |
+| **Warm (Hit)** | `52,716` | **`52,480`** | **`99.55%`** | `2% / 2%` | **`0.125 s`** | **`421,170.8 tok/s`** | **`33.54×`** |
+
+#### 2B. 5-Turn Agent Multi-Turn Conversation (`~41K` Shared Repo Context)
+
+| Turn | Prompt Tokens | Server `#cached-token` | Real Cache Hit Rate | New Prefill Tokens | End-to-End Wall (s) |
+|---:|---:|---:|---:|---:|---:|
+| **Turn 1 (Cold)** | `41,016` | `0` | `0.00%` | `41,016` | `3.387 s` |
+| **Turn 2 (Warm)** | `41,033` | **`40,704`** | **`99.20%`** | `329` | **`0.143 s`** (`23.7×` faster) |
+| **Turn 3 (Warm)** | `41,054` | **`40,704`** | **`99.15%`** | `350` | **`0.380 s`** *(41 out tok)* |
+| **Turn 4 (Warm)** | `41,109` | **`40,960`** | **`99.64%`** | `149` | **`0.137 s`** (`24.7×` faster) |
+| **Turn 5 (Warm)** | `41,127` | **`40,960`** | **`99.59%`** | `167` | **`0.428 s`** *(48 out tok)* |
+
+- **Turns 2–5 Cumulative Cache Hit Rate**: **`99.39%`** (`163,328 / 164,323` tokens served from RadixAttention cache; `79.54%` across all 5 turns including cold Turn 1).
+
+#### 2C. Anthropic Messages API (`18.4K` System Prompt + `cache_control: ephemeral`)
+
+| Run | Input Tokens | Server `#cached-token` | Real Cache Hit Rate | End-to-End Wall (s) | Speedup |
 |---|---:|---:|---:|---:|---:|
-| **Cold (Miss)** | `52,717` | `4.199 s` | `12,555.4 tok/s` | `119.23 tok/s` | `1.00×` |
-| **Warm (Hit)** | `52,716` | **`0.125 s`** | **`421,170.8 tok/s`** | `149.12 tok/s` | **`33.54×`** |
+| **Run 1 (Cold)** | `18,417` | `0` | `0.00%` | `1.517 s` | `1.00×` |
+| **Run 2 (Warm)** | `18,417` | **`18,176`** | **`98.69%`** | **`0.115 s`** | **`13.19×`** |
 
-> **Key Takeaway**: Multi-turn agent workflows (Claude Code, Codex, long-document Q&A) with large shared system/repo context enjoy **`33.5×` lower TTFT** (`4.2 s → 125 ms`).
+> **Observability Note (SGLang `0.5.23`)**: Even when RadixAttention hits `98.7%–99.6%` server-side (verified via SGLang `Prefill batch, #cached-token` logs and `13×–33.5×` latency drops), SGLang `0.5.23`'s OpenAI/Anthropic `usage` payload currently reports `cached_tokens: 0` on `dsv4` attention. Always inspect SGLang server logs (`#cached-token`) or TTFT speedup when auditing real KV cache hit rates.
 
 ---
 
