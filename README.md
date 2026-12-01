@@ -33,10 +33,26 @@ Production-ready, multi-platform deployment toolkit, standalone `sm_120` runtime
 
 | Platform | Path | Status | Deployment Model |
 |---|---|---|---|
-| **Docker (Lium.io / RunPod / Generic)** | [`platforms/docker/`](platforms/docker/README.md) | **Active** | Pre-built GHCR image (`ghcr.io/hewenyu/deepseek-v4.1-flash-1017-pro-6000:latest`) on official `lmsysorg/sglang:v0.5.23-cu130` + `hf_xet` downloader + 3-protocol launcher |
+| **Lium.io** | [`platforms/lium/`](platforms/lium/README.md) | **Verified** | One-command `lium` CLI + pre-built single-layer GHCR image + `hf_xet` ([7-Dim Benchmark Report](platforms/lium/BENCHMARK.md)) |
+| **Docker (RunPod / Generic)** | [`platforms/docker/`](platforms/docker/README.md) | **Active** | Pre-built single-layer GHCR image (`ghcr.io/hewenyu/deepseek-v4.1-flash-1017-pro-6000:latest`) on official `lmsysorg/sglang:v0.5.23-cu130` + SSH Pod & 3-protocol launcher |
 | **AutoDL** | [`platforms/autodl/`](platforms/autodl/README.md) | **Archived** (Verified) | No-Docker 2-stage deployment (`/opt/dsv41-venv` custom image + AutoFS shared disk + port `6008`) |
 
 See [`platforms/README.md`](platforms/README.md) for the platform matrix and directory conventions when adding provider-specific automation.
+
+---
+
+## Measured Performance Highlights (Lium.io · 4× RTX PRO 6000 Blackwell)
+
+Full 7-dimension evaluation & cost analysis: **[`platforms/lium/BENCHMARK.md`](platforms/lium/BENCHMARK.md)**
+
+| Metric | Verified Result |
+|---|---|
+| **Single-Stream Decode (`C=1`)** | **`109.4 tok/s`** (prose, `0.11s` TTFT) · **`206–245 tok/s`** (math/code with DSpark `accept_len` up to `5.22`) |
+| **Aggregate Throughput (`C=8` / `C=16`)** | **`494–562 tok/s`** aggregate decode (`100%` success even at `2×` overload queueing `C=16`) |
+| **Long Context & NIAH (`1.8K → 227.6K`)** | **`5/5` (100%) exact recall up to `227.6K` tokens** · steady `~12K tok/s` prefill & `88–99 tok/s` decode |
+| **RadixAttention Prefix Cache (`52.7K`)** | **`33.54×` TTFT speedup** (`4.20 s → 0.125 s`, `421K tok/s` effective prefill) |
+| **Tool Calling & Multimodal Vision** | **`4/4`** tool/JSON/Anthropic `tool_use` + **`4/4`** vision (spatial, OCR, multi-image, bar chart in `0.16–0.25 s`) |
+| **Unit Economics (`$6.80/h` Spot)** | **`$3.36–$3.88 / 1M output tokens`** at `C=8` batch · **`$8.59 / 1M`** single-stream code/math |
 
 ---
 
@@ -62,6 +78,9 @@ See [`platforms/README.md`](platforms/README.md) for the platform matrix and dir
 │   └── start_cf_tunnel.sh                 #   Optional Cloudflare Tunnel HTTPS exposure helper
 ├── platforms/                             # [Per-Platform] Isolated deployment solutions
 │   ├── README.md                          #   Platform matrix & extension guide
+│   ├── lium/                              #   [Verified] Lium.io SOP & 7-dimension benchmark report
+│   │   ├── README.md
+│   │   └── BENCHMARK.md
 │   ├── docker/                            #   [Active] Official SGLang cu130 overlay Dockerfile + launcher (GHCR)
 │   │   ├── Dockerfile
 │   │   ├── README.md

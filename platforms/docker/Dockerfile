@@ -1,21 +1,27 @@
 # ==============================================================================
-# Single-Layer Flattened Image on Official lmsysorg/sglang (CUDA 13.0 / SM120)
+# Thin Production Overlay on Official lmsysorg/sglang (CUDA 13.0 / SM120)
 # for DeepSeek-V4.1-Flash-1017 on 4x NVIDIA RTX PRO 6000 Blackwell
 #
-# Why multi-stage `FROM scratch` flatten?
-#   - Official `lmsysorg/sglang:v0.5.23-cu130` has ~67 layers (73+ with overlay).
-#   - GPU cloud nodes with nested overlayfs (e.g., Lium.io) hit storage-driver
-#     layer limits and spend ~2.5 min repackaging a "single-layer copy" at boot.
-#   - Flattening to 1 layer at CI build time eliminates boot-time repackaging
-#     completely while keeping 100% official CUDA 13.0 / SGLang compatibility.
+# Ready out-of-the-box for Lium.io, RunPod, Vast.ai, and standard Docker:
+#   - Official lmsysorg/sglang:v0.5.23-cu130 (matched PyTorch, CUDA 13.0 nvcc,
+#     FlashInfer, DeepGEMM, huggingface-hub, hf-xet)
+#   - Standalone SM120/Engram patches & compiled librow_store.so
+#   - Built-in openssh-server (Port 22) + persistent pod mode (CMD ["pod"])
+#   - CI workflow flattens the built image to 1 single layer via streaming
+#     `docker export | docker import` so Lium.io nodes skip boot-time repackaging.
 #
 # Build from repository root:
 #   docker build -f platforms/docker/Dockerfile -t dsv41-pro6000:latest .
 # ==============================================================================
 ARG SGLANG_IMAGE=lmsysorg/sglang:v0.5.23-cu130
-FROM ${SGLANG_IMAGE} AS builder
+FROM ${SGLANG_IMAGE}
 
 ARG ADAPTER_DIR=/opt/dsv41-adapter
+
+LABEL org.opencontainers.image.title="deepseek-v4.1-flash-1017-pro-6000" \
+      org.opencontainers.image.description="Official SGLang cu130 + standalone SM120/Engram patches, SSH pod support & 3-protocol launcher for DeepSeek-V4.1-Flash-1017 on 4x RTX PRO 6000 Blackwell" \
+      org.opencontainers.image.source="https://github.com/hewenyu/deepseek-v4.1-flash-1017-pro-6000" \
+      org.opencontainers.image.licenses="MIT"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -73,7 +79,7 @@ RUN chmod +x /opt/dsv41/scripts/*.sh /opt/dsv41/docker/*.sh && \
     chmod 644 /etc/profile.d/dsv41.sh && \
     rm -rf /root/.cache /tmp/* /var/tmp/*
 
-# 4. Build-time CPU-safe verification inside builder stage
+# 4. Build-time CPU-safe verification (nvcc, sshd, SM120 patches, sitecustomize, hf_xet)
 RUN nvcc --version && \
     command -v sshd && \
     test -f "${ADAPTER_DIR}/librow_store.so" && \
@@ -98,44 +104,6 @@ for dist_name in ("sglang", "torch", "flashinfer-python", "huggingface-hub", "hf
         print(f"  {dist_name} (editable/bundled)")
 print(f"[BUILD VERIFY PASS] hf_xet={importlib.metadata.version('hf-xet')} sglang_root={sgl_root}")
 PYEOF
-
-# ==============================================================================
-# Final Stage: Single-layer flattened image (1 layer total instead of 73!)
-# Preserves all critical CUDA 13.0, NVIDIA, SGLang, and SM120 runtime ENV vars.
-# ==============================================================================
-FROM scratch
-
-COPY --from=builder / /
-
-LABEL org.opencontainers.image.title="deepseek-v4.1-flash-1017-pro-6000" \
-      org.opencontainers.image.description="Single-layer flattened SGLang cu130 + standalone SM120/Engram patches, SSH pod support & 3-protocol launcher for DeepSeek-V4.1-Flash-1017 on 4x RTX PRO 6000 Blackwell" \
-      org.opencontainers.image.source="https://github.com/hewenyu/deepseek-v4.1-flash-1017-pro-6000" \
-      org.opencontainers.image.licenses="MIT"
-
-ENV DEBIAN_FRONTEND=noninteractive \
-    PYTHONUNBUFFERED=1 \
-    HOME=/root \
-    LANG=en_US.UTF-8 \
-    LANGUAGE=en_US:en \
-    LC_ALL=en_US.UTF-8 \
-    NVARCH=x86_64 \
-    NVIDIA_PRODUCT_NAME=CUDA \
-    NVIDIA_VISIBLE_DEVICES=all \
-    NVIDIA_DRIVER_CAPABILITIES=all \
-    CUDA_HOME=/usr/local/cuda \
-    CUDA_VERSION=13.0.3 \
-    VIRTUAL_ENV=/opt/sglang \
-    PATH=/root/.cargo/bin:/opt/sglang/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    LD_LIBRARY_PATH=/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64 \
-    LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
-    SGLANG_RUST_BUILD_MODE=never \
-    ADAPTER_DIR=/opt/dsv41-adapter \
-    PYTHONPATH=/opt/dsv41-adapter \
-    TORCH_CUDA_ARCH_LIST=12.0 \
-    DSV41_SM120_PATCH=1 \
-    DSV41_ALLOW_UNLOCKED_RAM=1 \
-    SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1 \
-    HF_XET_HIGH_PERFORMANCE=1
 
 WORKDIR /workspace
 EXPOSE 22 8000

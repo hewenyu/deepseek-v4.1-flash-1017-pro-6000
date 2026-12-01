@@ -1,0 +1,151 @@
+# DeepSeek-V4.1-Flash-1017 Comprehensive Benchmark Report (Lium.io · 4× RTX PRO 6000 Blackwell)
+
+Complete 7-dimension evaluation of native full-precision **`deepseek-ai/DeepSeek-V4.1-Flash-1017`** (`475.26 GiB`: MXFP4 MoE + MXFP8 dense + FP8 Host-RAM Engram) served with **SGLang `0.5.23`** + standalone **`sm_120` patches** + **DSpark block-5 speculative decoding** on **Lium.io**.
+
+---
+
+## 1. Test Environment & Baseline
+
+| Item | Verified Specification |
+|---|---|
+| **Test Date** | `2026-12-01` |
+| **Platform / Region** | Lium.io · New York, United States (`Spot`, `$6.80/h` / `$1.70/GPU·h`) |
+| **GPUs** | `4 × NVIDIA RTX PRO 6000 Blackwell Server Edition` (96 GB GDDR7 × 4 = 384 GB VRAM, `sm_120`, 600W TDP) |
+| **Interconnect / Topology** | PCIe Gen 5, Single-NUMA `PHB` across all 4 GPUs (`NCCL_P2P_DISABLE=1`, `--disable-custom-all-reduce`) |
+| **CPU / Host RAM / Cgroup** | `59 vCPU` AMD EPYC 9335 (Zen 5 Turin) · `566 GiB` Host RAM · `509.0 GiB` cgroup v2 `memory.max` · `169 GiB` `/dev/shm` |
+| **Storage / Network** | `1.4 TB` NVMe-backed disk (`1.2 TB` free) · `3.08 Gbps` down / `1.57 Gbps` up |
+| **Software Stack** | `ghcr.io/hewenyu/deepseek-v4.1-flash-1017-pro-6000:latest` (`sglang 0.5.23`, `torch 2.14.1+cu130`, `nvcc 13.0.88`, `flashinfer 0.7.2`, driver `595.91.07`) |
+| **Serving Config** | `TP=4 / EP=4`, `--attention-backend dsv4`, `--moe-runner-backend flashinfer_mxfp4`, `--speculative-algorithm DSPARK` (block 5, 3-shard draft dir), `--context-length 409600`, `--max-running-requests 8`, `--mem-fraction-static 0.85`, Host-RAM Engram (`189 GiB` shared `memfd`) |
+
+### Deployment & Cold-Start Timings
+
+| Phase | Measured Duration | Notes |
+|---|---:|---|
+| **475.26 GiB Model Download (`hf_xet`)** | **~52 min** | Sustained `140–311 MiB/s` (`1.2–2.6 Gbps`), `83/83` files, `48/48` shards |
+| **48-Shard Weight Load (NVMe)** | **34 s** | `1.41 shards/s` (vs 35–45 min on network AutoFS) |
+| **Full Cold Startup to `/health 200`** | **~10 min** | Includes `189 GiB` Engram copy + first-run `sm_120` JIT + CUDA Graph capture |
+| **Steady-State Resource Usage** | `86.2–88.7 GiB` VRAM/GPU · `403.9 / 509.0 GiB` cgroup RAM | `189 GiB` shared Engram in RAM; GPU temp `39–56°C`, power `223–277 W/GPU` |
+
+---
+
+## 2. Executive Scorecard (All 7 Dimensions)
+
+| # | Dimension | Result | Headline Metric |
+|---:|---|:---:|---|
+| **1** | **Long-Context Scaling & NIAH (`1.8K → 227.6K`)** | **5 / 5 PASS** | **`100%` exact recall up to `227.6K` tokens**; stable `~11.9–12.6K tok/s` prefill & `88–99 tok/s` decode |
+| **2** | **RadixAttention Prefix Cache (`52.7K` shared prompt)** | **PASS** | TTFT **`4.20 s → 0.125 s`** (**`33.54×` speedup**), effective prefill `421K tok/s` |
+| **3** | **Concurrency Scaling & Overload Queueing (`C = 1..16`)** | **100% Success** | `C=1`: **`109.4 tok/s`** (`0.11s` TTFT) · `C=8`: **`494–562 tok/s`** aggregate · `C=16` (2× queue): `16/16` zero errors |
+| **4** | **Reasoning (`thinking=True/False`) & DSpark Acceleration** | **6 / 6 PASS** | **`206–245 tok/s`** single-stream on math/code (DSpark `accept_len` up to **`5.22`** / `84%` accept rate) |
+| **5** | **Tool Calling & Strict JSON Schema (OpenAI + Anthropic)** | **4 / 4 PASS** | Single tool, parallel 2-tool, strict JSON schema, Anthropic `tool_use` all `0.24–0.42 s` |
+| **6** | **Multimodal Vision (Spatial, OCR, Multi-Image, Chart)** | **4 / 4 PASS** | `100%` exact accuracy across all 4 visual reasoning tasks in **`0.16–0.25 s`** |
+| **7** | **3-Protocol Parity & Auth Security** | **PASS** | OpenAI Chat, stateful Responses (`previous_response_id`), Anthropic Messages + `count_tokens`, `401` auth |
+
+---
+
+## 3. Detailed Multi-Dimensional Results
+
+### Dimension 1 — Long-Context Scaling & Needle-in-a-Haystack (NIAH)
+
+Unique random telemetry logs (zero prefix-cache reuse, `cached_tokens=0`) with a random 6-digit passkey embedded at **50% document depth** (`max_tokens=200`, `thinking=False`):
+
+| Prompt Tokens | TTFT (s) | Prefill Speed (tok/s) | Decode Speed (tok/s) | TPOT (ms/tok) | NIAH Recall (50% depth) |
+|---:|---:|---:|---:|---:|:---:|
+| **1,812** | `0.165 s` | `10,992.8` | `98.90` | `10.11 ms` | **PASS** (`ALPHA-248716`) |
+| **14,260** | `1.136 s` | `12,553.1` | `98.88` | `10.11 ms` | **PASS** (`ALPHA-361300`) |
+| **56,916** | `4.543 s` | `12,528.0` | `92.69` | `10.79 ms` | **PASS** (`ALPHA-256123`) |
+| **113,812** | `9.238 s` | `12,320.5` | `87.72` | `11.40 ms` | **PASS** (`ALPHA-344961`) |
+| **227,604** | `19.097 s` | `11,918.1` | `97.26` | `10.28 ms` | **PASS** (`ALPHA-302543`) |
+| *(> 409,600)* | *(HTTP 400)* | — | — | — | Expected guard (`max_model_len=409600`) |
+
+> **Key Takeaway**: Sparse MLA (`dsv4` + our `sm_120` `DenseBlocksBackend` + `flash_mla_sm120` patch) maintains **near-linear prefill (~12,000 tok/s)** and **flat ~90–99 tok/s decode** all the way out to **227.6K tokens** with **100% NIAH accuracy**.
+
+---
+
+### Dimension 2 — RadixAttention Prefix Cache Speedup (`52.7K` Shared System Prompt)
+
+| Pass | Prompt Tokens | TTFT (s) | Effective Prefill Speed | Decode Speed | Speedup |
+|---|---:|---:|---:|---:|---:|
+| **Cold (Miss)** | `52,717` | `4.199 s` | `12,555.4 tok/s` | `119.23 tok/s` | `1.00×` |
+| **Warm (Hit)** | `52,716` | **`0.125 s`** | **`421,170.8 tok/s`** | `149.12 tok/s` | **`33.54×`** |
+
+> **Key Takeaway**: Multi-turn agent workflows (Claude Code, Codex, long-document Q&A) with large shared system/repo context enjoy **`33.5×` lower TTFT** (`4.2 s → 125 ms`).
+
+---
+
+### Dimension 3 — Concurrency Scaling & Overload Queueing (`C = 1, 2, 4, 8, 16`)
+
+Unique ~923-token prompts per request (no prefix cache cheating), `max_tokens=512`, `thinking=False`, `--max-running-requests 8`:
+
+| Concurrency (C) | Success | TTFT P50 | TTFT P95 | TTFT Max | Per-Stream Decode (Med) | TPOT (ms) | Aggregate Decode Throughput | Aggregate E2E Throughput | Wave Wall |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **1** | `1/1` | `0.135 s` | `0.135 s` | `0.135 s` | **`109.37 tok/s`** | `9.14 ms` | `109.59 tok/s` | `106.48 tok/s` | `4.81 s` |
+| **2** | `2/2` | `0.195 s` | `0.228 s` | `0.228 s` | **`104.36 tok/s`** | `9.60 ms` | `199.97 tok/s` | `193.79 tok/s` | `5.28 s` |
+| **4** | `4/4` | `0.561 s` | `0.618 s` | `0.618 s` | **`81.25 tok/s`** | `12.32 ms` | `309.03 tok/s` | `288.87 tok/s` | `7.09 s` |
+| **8** | `8/8` | `0.609 s` | `0.838 s` | `0.838 s` | **`66.69 tok/s`** | `15.00 ms` | **`493.76 tok/s`** *(peak `561.9`)* | `481.86 tok/s` | `8.50 s` |
+| **16** *(2× queue)* | `16/16` | `4.381 s` | `9.379 s` | `9.554 s` | **`64.99 tok/s`** | `15.39 ms` | **`494.89 tok/s`** | **`486.61 tok/s`** | `16.83 s` |
+
+> **Key Takeaway**: Clean throughput scaling up to **`~500–562 tok/s`** at `C=8` while keeping single-stream responsiveness above **`65 tok/s`** (`15 ms/tok`). Under `2×` overload (`C=16`), all `16/16` requests complete cleanly with zero OOM or timeout and sustained **`495 tok/s`** throughput.
+
+---
+
+### Dimension 4 — Reasoning Mode (`thinking=True` vs `False`) & DSpark Speculative Efficiency
+
+| Task | Mode | Accuracy | `reasoning_content` Separated | Reasoning / Content Chars | Output Tokens | TTFT | Decode Speed |
+|---|---|---:|:---:|---:|---:|---:|---:|
+| **Combinatorics Math** (`3 or 5, not 15 < 1000` → `400`) | `thinking=False` | **PASS** | No (`0`) | `0 / 1,209` | `382` | `0.072 s` | **`206.56 tok/s`** |
+| **Combinatorics Math** | `thinking=True` | **PASS** | **Yes** | `637 / 244` | `296` | `0.093 s` | **`211.13 tok/s`** |
+| **Cognitive Logic** (Bat & Ball → `5¢`) | `thinking=False` | **PASS** | No (`0`) | `0 / 328` | `124` | `0.084 s` | **`215.87 tok/s`** |
+| **Cognitive Logic** | `thinking=True` | **PASS** | **Yes** | `166 / 1` | `52` | `0.089 s` | **`172.89 tok/s`** |
+| **Algorithm Code** (`longest_palindromic_substring`) | `thinking=False` | **PASS** | No (`0`) | `0 / 401` | `136` | `0.086 s` | **`244.66 tok/s`** |
+| **Algorithm Code** | `thinking=True` | **PASS** | **Yes** | `755 / 524` | `404` | `0.090 s` | **`225.05 tok/s`** |
+
+#### DSpark Speculative Decoding Telemetry (SGLang Server Logs)
+- **Open-ended prose (`C=8` batch)**: `accept_len = 2.18–2.50` (`accept_rate = 0.24–0.30`), batch throughput **`522–562 tok/s`** (`cuda_graph=True`).
+- **Structured math / code (`C=1`)**: `accept_len = 4.20–5.22` (`accept_rate = 0.64–0.84` out of block-5!), driving **`200–247 tok/s`** single-stream generation!
+
+---
+
+### Dimension 5 — Tool Calling & Structured Output (`--tool-call-parser deepseekv41`)
+
+| Test Case | Protocol | Status | Latency | Verified Output |
+|---|---|:---:|---:|---|
+| **Single Tool Call** (`get_weather`) | OpenAI `/v1/chat/completions` | **PASS** | `0.377 s` | `get_weather({"city": "Tokyo", "unit": "celsius"})` |
+| **Parallel Multi-Tool Call** (`get_weather` + `get_stock_price`) | OpenAI `/v1/chat/completions` | **PASS** | `0.416 s` | Both `get_weather` and `get_stock_price` emitted in 1 turn |
+| **Strict JSON Schema** (`response_format: json_schema`) | OpenAI `/v1/chat/completions` | **PASS** | `0.310 s` | `{"gpu": "NVIDIA RTX PRO 6000 Blackwell", "vram_gb": 96, "sm": "sm_120"}` |
+| **Anthropic `tool_use` Block** | Anthropic `/v1/messages` | **PASS** | `0.241 s` | `{"type": "tool_use", "name": "get_weather", "input": {"city": "Paris"}}` |
+
+---
+
+### Dimension 6 — Multimodal Vision Suite (`triton_attn`)
+
+| Visual Task | Result | Latency | Image Tokens | Model Answer |
+|---|:---:|---:|---:|---|
+| **3-Shape Spatial Ordering** | **PASS** | `0.157 s` | `194` | *"Red circle, green triangle, blue square."* |
+| **Invoice OCR Extraction** | **PASS** | `0.196 s` | `191` | *"The order number is #94821 and the total is $375.50."* |
+| **Multi-Image Comparison (2 images)** | **PASS** | `0.245 s` | `368` | *"Image 1 is a red square, and Image 2 is a blue circle."* |
+| **Bar Chart Height & Color Reading** | **PASS** | `0.156 s` | `189` | *"Bar B is the tallest, and it is orange."* |
+
+---
+
+### Dimension 7 — 3-Protocol Parity & Auth Security
+
+| Check | Endpoint | Result | Latency | Notes |
+|---|---|:---:|---:|---|
+| **Unauthenticated Rejection** | `GET /v1/models` (local & public port) | **PASS** | — | Strict `HTTP 401` without API key |
+| **OpenAI Chat Completions** | `POST /v1/chat/completions` | **PASS** | `0.12 s` | Arithmetic `19 + 23 = 42` |
+| **OpenAI Responses (Stateful Multi-Turn)** | `POST /v1/responses` (`previous_response_id`) | **PASS** | `0.11 s` / `0.11 s` | Recalled secret city `"Reykjavik"` across turns via `--enable-response-store` |
+| **Anthropic Messages** | `POST /v1/messages` | **PASS** | `0.12 s` | `type="message"`, `x-api-key` + `anthropic-version: 2023-06-01` |
+| **Anthropic Token Counting** | `POST /v1/messages/count_tokens` | **PASS** | `0.001 s` | Returned exact `input_tokens: 13` |
+
+---
+
+## 4. Unit Economics (`$6.80/h` on Lium.io `4× RTX PRO 6000`)
+
+Calculated directly from measured sustained output throughput (`$6.80 / 3600 = $0.001889/s`):
+
+| Operating Regime | Sustained Output Throughput | Effective Cost per 1M Output Tokens |
+|---|---:|---:|
+| **Single Stream — Prose (`C=1`)** | `109.4 tok/s` | **`$17.27 / 1M tok`** |
+| **Single Stream — Code / Math (`C=1`, DSpark `accept_len ~4.5`)** | `~220 tok/s` | **`$8.59 / 1M tok`** |
+| **Medium Batch (`C=4`)** | `309–329 tok/s` | **`$5.75–$6.11 / 1M tok`** |
+| **Saturated Batch (`C=8`, E2E / Peak)** | `487–562 tok/s` | **`$3.36–$3.88 / 1M tok`** |

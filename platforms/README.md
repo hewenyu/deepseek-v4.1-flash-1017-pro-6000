@@ -8,9 +8,9 @@
 
 | 平台 | 目录 | 状态 | 容器能力 | 典型部署形态 |
 |---|---|---|---|---|
-| **Docker (Lium.io / RunPod / 裸机通用)** | [`docker/`](docker/README.md) | **Active**（GHCR 自动构建） | 原生 Docker / DinD | 基于官方 `lmsysorg/sglang:v0.5.23-cu130` 轻量叠层镜像（`ghcr.io`）+ `hf_xet` 高速下载 + 3 协议统一入口 |
+| **Lium.io** | [`lium/`](lium/README.md) | **Verified**（7 维全量实测通过） | 原生 Docker / DinD | `lium` CLI 一键部署单层 GHCR 镜像 + `hf_xet` 拉权重 + [完整评测报表](lium/BENCHMARK.md) |
+| **Docker (通用 / RunPod / 裸机)** | [`docker/`](docker/README.md) | **Active**（GHCR 自动构建） | 原生 Docker / DinD | 基于官方 `lmsysorg/sglang:v0.5.23-cu130` 单层拍平镜像（`ghcr.io`）+ SSH Pod 模式 + 3 协议统一入口 |
 | **AutoDL** | [`autodl/`](autodl/README.md) | Archived（已实测跑通） | 无 Docker | 两阶段脚本 + `/opt/dsv41-venv` 自定义镜像 + AutoFS 共享盘 |
-| **Lium.io（平台专属调优）** | `lium/`（待按需新增） | Ready via `docker/` | 原生 Docker / DinD | 直接拉取 `ghcr.io` 镜像，后续可补充 Lium CLI 自动化脚本 |
 | **RunPod（平台专属调优）** | `runpod/`（待按需新增） | Ready via `docker/` | 原生 Docker / FlashBoot | 直接拉取 `ghcr.io` 镜像 + 600 GB Network Volume |
 
 ---

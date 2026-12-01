@@ -36,23 +36,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Free runner disk space for large CUDA base image
+      - name: Maximize runner disk space for single-layer flatten (~130 GB free)
         run: |
           df -h
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
           sudo rm -rf \
             /usr/share/dotnet \
             /usr/local/lib/android \
             /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache/* \
             /usr/local/share/boost \
             /usr/share/swift \
             /usr/local/julia* \
             /usr/local/.ghcup \
             /usr/share/miniconda \
+            /usr/local/lib/node_modules \
+            /usr/share/gradle* \
+            /usr/share/maven* \
+            /usr/share/sbt \
+            /usr/local/aws-cli \
+            /usr/local/aws-sam-cli \
             /usr/local/share/chromium \
             /usr/local/share/edge_driver \
             /usr/local/share/gecko_driver \
-            /usr/local/share/chromedriver-*
+            /usr/local/share/chromedriver-* \
+            /var/cache/apt/*
           docker system prune -af || true
           df -h
 
@@ -95,35 +104,87 @@ jobs:
           echo "Tags:"
           printf '  - %s\n' "${TAGS[@]}"
 
-      - name: Build Docker image (single-layer flattened official SGLang)
+      - name: Build overlay and stream-flatten to 1 single layer
         run: |
-          TAG_ARGS=()
-          while IFS= read -r t; do
-            [ -n "$t" ] && TAG_ARGS+=(-t "$t")
-          done <<< "${{ steps.meta.outputs.tags }}"
+          set -euo pipefail
+          BASE_IMG="${{ steps.meta.outputs.base_image }}"
+          PRIMARY_TAG="${{ steps.meta.outputs.primary_tag }}"
+          TMP_IMG="dsv41-overlay-tmp:build"
 
+          # 1. Build thin overlay on official SGLang (fast, no BuildKit 3x scratch duplication)
           docker build \
             --file platforms/docker/Dockerfile \
-            --build-arg SGLANG_IMAGE="${{ steps.meta.outputs.base_image }}" \
-            "${TAG_ARGS[@]}" \
+            --build-arg SGLANG_IMAGE="${BASE_IMG}" \
+            -t "${TMP_IMG}" \
             .
           df -h
 
-      - name: Verify flattened layer count and runtime environment
+          # 2. Stream-flatten 73 layers -> 1 single layer via pipe (zero intermediate tar on disk!)
+          docker rm -f flat-src >/dev/null 2>&1 || true
+          docker create --name flat-src "${TMP_IMG}" >/dev/null
+          docker export flat-src | docker import \
+            --change 'LABEL org.opencontainers.image.title="deepseek-v4.1-flash-1017-pro-6000"' \
+            --change 'LABEL org.opencontainers.image.description="Single-layer flattened SGLang cu130 + standalone SM120/Engram patches, SSH pod support & 3-protocol launcher for DeepSeek-V4.1-Flash-1017 on 4x RTX PRO 6000 Blackwell"' \
+            --change 'LABEL org.opencontainers.image.source="https://github.com/hewenyu/deepseek-v4.1-flash-1017-pro-6000"' \
+            --change 'LABEL org.opencontainers.image.licenses="MIT"' \
+            --change 'ENV DEBIAN_FRONTEND=noninteractive' \
+            --change 'ENV PYTHONUNBUFFERED=1' \
+            --change 'ENV HOME=/root' \
+            --change 'ENV LANG=en_US.UTF-8' \
+            --change 'ENV LANGUAGE=en_US:en' \
+            --change 'ENV LC_ALL=en_US.UTF-8' \
+            --change 'ENV NVARCH=x86_64' \
+            --change 'ENV NVIDIA_PRODUCT_NAME=CUDA' \
+            --change 'ENV NVIDIA_VISIBLE_DEVICES=all' \
+            --change 'ENV NVIDIA_DRIVER_CAPABILITIES=all' \
+            --change 'ENV CUDA_HOME=/usr/local/cuda' \
+            --change 'ENV CUDA_VERSION=13.0.3' \
+            --change 'ENV VIRTUAL_ENV=/opt/sglang' \
+            --change 'ENV PATH=/root/.cargo/bin:/opt/sglang/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
+            --change 'ENV LD_LIBRARY_PATH=/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64' \
+            --change 'ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs' \
+            --change 'ENV SGLANG_RUST_BUILD_MODE=never' \
+            --change 'ENV ADAPTER_DIR=/opt/dsv41-adapter' \
+            --change 'ENV PYTHONPATH=/opt/dsv41-adapter' \
+            --change 'ENV TORCH_CUDA_ARCH_LIST=12.0' \
+            --change 'ENV DSV41_SM120_PATCH=1' \
+            --change 'ENV DSV41_ALLOW_UNLOCKED_RAM=1' \
+            --change 'ENV SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE=1' \
+            --change 'ENV HF_XET_HIGH_PERFORMANCE=1' \
+            --change 'WORKDIR /workspace' \
+            --change 'EXPOSE 22 8000' \
+            --change 'ENTRYPOINT ["/opt/dsv41/docker/entrypoint.sh"]' \
+            --change 'CMD ["pod"]' \
+            - "${PRIMARY_TAG}"
+
+          # 3. Immediately reclaim base + overlay disk space before verification & push
+          docker rm -f flat-src
+          docker rmi -f "${TMP_IMG}" "${BASE_IMG}" || true
+          docker builder prune -af || true
+          df -h
+
+          # 4. Tag all release aliases
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            [ "$t" = "${PRIMARY_TAG}" ] || docker tag "${PRIMARY_TAG}" "$t"
+          done <<< "${{ steps.meta.outputs.tags }}"
+
+      - name: Verify single-layer count and runtime environment
         run: |
           IMG="${{ steps.meta.outputs.primary_tag }}"
           LAYERS=$(docker image inspect --format '{{len .RootFS.Layers}}' "${IMG}")
           echo "Image ${IMG} layer count: ${LAYERS}"
-          test "${LAYERS}" -le 3
+          test "${LAYERS}" -eq 1
           docker run --rm --entrypoint /bin/bash "${IMG}" -c '
             set -euo pipefail
             which python3 nvcc hf aria2c tmux sshd
             nvcc --version | grep -q "release 13.0"
+            test -f /opt/dsv41-adapter/librow_store.so
             python3 -c "import os, sys, hf_xet; fd=os.memfd_create(\"t\",0); os.close(fd); assert any(type(f).__name__==\"DSV41Finder\" for f in sys.meta_path)"
-            echo "[SQUASHED IMAGE VERIFY PASS]"
+            echo "[SINGLE-LAYER IMAGE VERIFY PASS]"
           '
 
-      - name: Push Docker image tags to GHCR
+      - name: Push single-layer image tags to GHCR
         run: |
           while IFS= read -r t; do
             [ -n "$t" ] || continue
