@@ -43,15 +43,15 @@ See [`platforms/README.md`](platforms/README.md) for the platform matrix and dir
 
 ## Measured Performance Highlights (Lium.io · 4× RTX PRO 6000 Blackwell)
 
-Full 7-dimension evaluation & cost analysis: **[`platforms/lium/BENCHMARK.md`](platforms/lium/BENCHMARK.md)**
+Full **13-dimension** evaluation & cost analysis: **[`platforms/lium/BENCHMARK.md`](platforms/lium/BENCHMARK.md)**
 
 | Metric | Verified Result |
 |---|---|
-| **Single-Stream Decode (`C=1`)** | **`109.4 tok/s`** (prose, `0.11s` TTFT) · **`206–245 tok/s`** (math/code with DSpark `accept_len` up to `5.22`) |
-| **Aggregate Throughput (`C=8` / `C=16`)** | **`494–562 tok/s`** aggregate decode (`100%` success even at `2×` overload queueing `C=16`) |
-| **Long Context & NIAH (`1.8K → 227.6K`)** | **`5/5` (100%) exact recall up to `227.6K` tokens** · steady `~12K tok/s` prefill & `88–99 tok/s` decode |
-| **RadixAttention Prefix Cache (`52.7K`)** | **`33.54×` TTFT speedup** (`4.20 s → 0.125 s`, `421K tok/s` effective prefill) |
-| **Tool Calling & Multimodal Vision** | **`4/4`** tool/JSON/Anthropic `tool_use` + **`4/4`** vision (spatial, OCR, multi-image, bar chart in `0.16–0.25 s`) |
+| **Single-Stream Decode (`C=1`)** | **`109.4 tok/s`** (prose, `0.11s` TTFT) · **`206–245 tok/s`** (math/code/4K output, DSpark `accept_len` up to `5.22`) |
+| **Aggregate Throughput (`C=8` / `C=16`)** | **`494–562 tok/s`** short-prompt batch · **`482.5 tok/s`** under `C=8` concurrent `40.9K` shared-prefix agents |
+| **Near-Limit Long Context (`368K`)** | **`3/3` (100%) 5%/50%/95% multi-needle recall at `368,040` tokens** · `11.4K tok/s` prefill & `178.4 tok/s` decode |
+| **RadixAttention Cache Hit Rate** | **`98.7%–99.6%`** hit rate across OpenAI/Anthropic/multi-turn/C=8 (`2.74M` KV pool) · **`33.5×` TTFT speedup** |
+| **Tool Loops, SSE & Multimodal (EN+ZH)** | **`4/4`** 2-turn tool loops & SSE streaming · **`5/5`** English + Chinese Vision OCR/charts in `0.16–0.25 s` |
 | **Unit Economics (`$6.80/h` Spot)** | **`$3.36–$3.88 / 1M output tokens`** at `C=8` batch · **`$8.59 / 1M`** single-stream code/math |
 
 ---

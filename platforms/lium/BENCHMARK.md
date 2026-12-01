@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash-1017 Comprehensive Benchmark Report (Lium.io · 4× RTX PRO 6000 Blackwell)
 
-Complete 7-dimension evaluation of native full-precision **`deepseek-ai/DeepSeek-V4.1-Flash-1017`** (`475.26 GiB`: MXFP4 MoE + MXFP8 dense + FP8 Host-RAM Engram) served with **SGLang `0.5.23`** + standalone **`sm_120` patches** + **DSpark block-5 speculative decoding** on **Lium.io**.
+Complete **13-dimension** production evaluation of native full-precision **`deepseek-ai/DeepSeek-V4.1-Flash-1017`** (`475.26 GiB`: MXFP4 MoE + MXFP8 dense + FP8 Host-RAM Engram) served with **SGLang `0.5.23`** + standalone **`sm_120` patches** + **DSpark block-5 speculative decoding** on **Lium.io**.
 
 ---
 
@@ -28,17 +28,23 @@ Complete 7-dimension evaluation of native full-precision **`deepseek-ai/DeepSeek
 
 ---
 
-## 2. Executive Scorecard (All 7 Dimensions)
+## 2. Executive Scorecard (All 13 Dimensions)
 
 | # | Dimension | Result | Headline Metric |
 |---:|---|:---:|---|
 | **1** | **Long-Context Scaling & NIAH (`1.8K → 227.6K`)** | **5 / 5 PASS** | **`100%` exact recall up to `227.6K` tokens**; stable `~11.9–12.6K tok/s` prefill & `88–99 tok/s` decode |
-| **2** | **RadixAttention Prefix Cache (`52.7K` shared prompt)** | **PASS** | TTFT **`4.20 s → 0.125 s`** (**`33.54×` speedup**), effective prefill `421K tok/s` |
-| **3** | **Concurrency Scaling & Overload Queueing (`C = 1..16`)** | **100% Success** | `C=1`: **`109.4 tok/s`** (`0.11s` TTFT) · `C=8`: **`494–562 tok/s`** aggregate · `C=16` (2× queue): `16/16` zero errors |
-| **4** | **Reasoning (`thinking=True/False`) & DSpark Acceleration** | **6 / 6 PASS** | **`206–245 tok/s`** single-stream on math/code (DSpark `accept_len` up to **`5.22`** / `84%` accept rate) |
+| **2** | **RadixAttention Prefix Cache (`18K–52.7K`, Multi-Turn)** | **PASS** | **`98.69%–99.64%`** real server cache hit rate (`2.74M` KV pool); TTFT **`4.20 s → 0.125 s` (`33.54×`)** |
+| **3** | **Short-Prompt Concurrency & Queueing (`C = 1..16`)** | **100% Success** | `C=1`: **`109.4 tok/s`** (`0.11s` TTFT) · `C=8`: **`494–562 tok/s`** · `C=16` (2× queue): `16/16` zero errors |
+| **4** | **Reasoning (`thinking=True/False`) & DSpark** | **6 / 6 PASS** | **`206–245 tok/s`** single-stream on math/code (DSpark `accept_len` up to **`5.22`** / `84%` accept rate) |
 | **5** | **Tool Calling & Strict JSON Schema (OpenAI + Anthropic)** | **4 / 4 PASS** | Single tool, parallel 2-tool, strict JSON schema, Anthropic `tool_use` all `0.24–0.42 s` |
-| **6** | **Multimodal Vision (Spatial, OCR, Multi-Image, Chart)** | **4 / 4 PASS** | `100%` exact accuracy across all 4 visual reasoning tasks in **`0.16–0.25 s`** |
+| **6** | **Multimodal Vision (Spatial, EN OCR, Multi-Image, Chart)** | **4 / 4 PASS** | `100%` exact accuracy across all 4 English visual reasoning tasks in **`0.16–0.25 s`** |
 | **7** | **3-Protocol Parity & Auth Security** | **PASS** | OpenAI Chat, stateful Responses (`previous_response_id`), Anthropic Messages + `count_tokens`, `401` auth |
+| **8** | **Near-Limit `368K` Context + 3-Needle (5%/50%/95%)** | **3 / 3 PASS** | **`368,040` tokens** (`90%` of 409.6K): **`11,418 tok/s`** prefill, **`178.4 tok/s`** decode, **3/3 recall** |
+| **9** | **Uncached Long-Context Concurrency (`38.5K × C=4, 8`)** | **100% Success** | `308.2K` simultaneous uncached tokens (`C=8`): `8/8` PASS, `81–85 tok/s` agg decode (prefill-bound) |
+| **10** | **Long-Output Stability (`4,096` tokens, Think & Code)** | **PASS** | **`221.5 tok/s`** (`uniq8 = 96.55%`, zero loop) non-thinking; **`198.3 tok/s`** thinking (20.6s for 4K) |
+| **11** | **Full Multi-Turn Tool Loops + Responses/Anthropic SSE** | **4 / 4 PASS** | OpenAI & Anthropic 2-turn `tool_result` loops PASS; Responses (`0.084s`) & Anthropic (`0.075s`) SSE PASS |
+| **12** | **Chinese Reasoning, Chinese Code & Chinese Vision OCR** | **3 / 3 PASS** | ZH math (`205.3 tok/s`), ZH code (`205.8 tok/s`), ZH invoice OCR (`0.221s`, 100% exact characters) |
+| **13** | **Concurrent Shared-Prefix Agents (`40.9K × C=8`)** | **8 / 8 PASS** | **`99.45%`** concurrent cache hit (`325.6K` cached), **`0.583s`** TTFT P50 (**`24×`** vs uncached), **`482.5 tok/s`** |
 
 ---
 
@@ -160,6 +166,60 @@ Unique ~923-token prompts per request (no prefix cache cheating), `max_tokens=51
 | **OpenAI Responses (Stateful Multi-Turn)** | `POST /v1/responses` (`previous_response_id`) | **PASS** | `0.11 s` / `0.11 s` | Recalled secret city `"Reykjavik"` across turns via `--enable-response-store` |
 | **Anthropic Messages** | `POST /v1/messages` | **PASS** | `0.12 s` | `type="message"`, `x-api-key` + `anthropic-version: 2023-06-01` |
 | **Anthropic Token Counting** | `POST /v1/messages/count_tokens` | **PASS** | `0.001 s` | Returned exact `input_tokens: 13` |
+
+---
+
+### Dimension 8 — Near-Limit `368K` Context + Multi-Needle (5% / 50% / 95% Depth)
+
+Single uncached prompt at **90% of `max_model_len=409,600`** with three distinct passkeys placed at document start (5%), middle (50%), and end (95%):
+
+| Prompt Tokens | TTFT (s) | Prefill Speed | Decode Speed | TPOT | 5% (START) | 50% (MIDDLE) | 95% (END) | Overall Recall |
+|---:|---:|---:|---:|---:|:---:|:---:|:---:|:---:|
+| **`368,040`** | `32.23 s` | **`11,417.7 tok/s`** | **`178.41 tok/s`** | `5.61 ms` | **PASS** (`HEAD-194827`) | **PASS** (`MID-583920`) | **PASS** (`TAIL-907412`) | **`3 / 3` (100%)** |
+
+---
+
+### Dimension 9 & Dimension 13 — Long-Context Concurrency: Uncached vs Shared-Prefix Agents (`~38.5K–40.9K × C=4 / C=8`)
+
+Direct side-by-side comparison of **unique uncached long prompts** (worst case: every concurrent request has a completely different ~38.5K document) vs **shared-prefix concurrent agents** (typical Claude Code / coding-agent case: 8 concurrent agents sharing a ~40.9K repository prefix):
+
+| Workload | Concurrency | Avg Input Tok | Server Cache Hit Rate | KV Pool (`full`/`swa`) | TTFT P50 / P95 | Per-Stream Decode | Aggregate Decode | Wave Wall |
+|---|---:|---:|---:|:---:|---:|---:|---:|---:|
+| **Uncached Long (`38.5K` unique)** | `C=4` (`154K` total) | `38,525` | `0.00%` | `6% / 9%` | `7.75 s / 12.19 s` | `36.30 tok/s` | `85.28 tok/s` | `15.18 s` |
+| **Uncached Long (`38.5K` unique)** | `C=8` (`308K` total) | `38,525` | `0.00%` | `11% / 18%` | `13.84 s / 24.28 s` | `18.05 tok/s` | `81.02 tok/s` | `28.44 s` |
+| **Shared Repo Prefix (`40.9K` warm)** | **`C=8`** (`327K` total) | `40,913` | **`99.45%`** (`325,632` cached) | **`2% / 9%`** | **`0.583 s / 0.587 s`** | **`66.87 tok/s`** | **`482.54 tok/s`** | **`4.79 s`** |
+
+> **Key Takeaway**: Under `C=8` concurrent 40K-token agents, RadixAttention deduplicates the shared prefix in KV memory (`full token usage = 2%` instead of `11%+`), cutting TTFT P95 by **`41.4×`** (`24.28 s → 0.587 s`) and multiplying aggregate decode throughput by **`6.0×`** (`81.0 → 482.5 tok/s`)!
+
+---
+
+### Dimension 10 — Long-Output Generation Stability (`max_tokens=4096`)
+
+| Mode | Output Tokens | TTFT | Decode Duration | Sustained Decode Speed | TPOT | Unique 8-gram Ratio | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **`thinking=False` (Python Async Library)** | `4,096` | `0.082 s` | `18.49 s` | **`221.47 tok/s`** | `4.51 ms` | **`96.55%`** | Zero repetition loop across 4K tokens |
+| **`thinking=True` (Full Architecture + Code)** | `4,096` | `0.098 s` | `20.65 s` | **`198.31 tok/s`** | `5.04 ms` | — | `17,044` reasoning chars; set `max_tokens >= 8192` for large multi-module `thinking=True` prompts |
+
+---
+
+### Dimension 11 — Complete Multi-Turn Tool Loops & 3-Protocol Streaming SSE
+
+| Test Case | Protocol | Result | Latency / TTFT | Verified Behavior |
+|---|---|:---:|---:|---|
+| **OpenAI 2-Turn Tool Loop** | `/v1/chat/completions` | **PASS** | Turn 1 `0.263 s` · Turn 2 `0.583 s` | Emitted `get_weather("Tokyo")`, consumed `tool_result` (`19°C heavy rain`), advised umbrella |
+| **Anthropic 2-Turn Tool Loop** | `/v1/messages` | **PASS** | Turn 1 `0.260 s` · Turn 2 `0.178 s` | Emitted `tool_use("Paris")`, consumed `tool_result` (`24°C clear sky`), answered accurately |
+| **OpenAI Responses Streaming SSE** | `/v1/responses` (`stream=true`) | **PASS** | TTFT **`0.084 s`** (`11` events) | Streamed `response.output_text.delta` cleanly (`"1, 2, 3, 4, 5"`) |
+| **Anthropic Messages Streaming SSE** | `/v1/messages` (`stream=true`) | **PASS** | TTFT **`0.075 s`** (`8` events) | Streamed `content_block_delta` cleanly (`"1, 2, 3, 4, 5"`) |
+
+---
+
+### Dimension 12 — Chinese Native Reasoning, Code & Vision OCR
+
+| Task | Result | TTFT / Latency | Decode Speed | Verified Output |
+|---|:---:|---:|---:|---|
+| **中文工程数学思考题 (`thinking=True`)** | **PASS** | TTFT `0.088 s` | **`205.27 tok/s`** | 中文 `reasoning_content` (`335` chars) + 精确答案 `8` 天 |
+| **中文注释 `ThreadSafeLRUCache` + 复杂度分析** | **PASS** | TTFT `0.092 s` | **`205.80 tok/s`** | 完整 `O(1)` 线程安全实现与中文注释（`768` tok） |
+| **中文发票视觉 OCR (`wqy-zenhei` 渲染图)** | **PASS** | Latency **`0.221 s`** | — | 精确识别：`"订单编号：CN-88620；实付金额：¥1,280.00；支付状态：已支付。"` |
 
 ---
 
